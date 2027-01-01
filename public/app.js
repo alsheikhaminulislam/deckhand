@@ -386,13 +386,21 @@ async function watchUpdate() {
   status.className = 'state bad'; status.textContent = 'The panel has not come back yet. Run "deckhand logs" on the server to see why.';
 }
 
+// GitHub fills in its form from these. It has no option for the repository choice.
+const TOKEN_PAGE = `https://github.com/settings/personal-access-tokens/new?${new URLSearchParams({
+  name: 'Deckhand panel', description: 'Lets the Deckhand server panel list repositories, add read-only deploy keys and create webhooks.',
+  expires_in: 'none', administration: 'write', repository_hooks: 'write' })}`;
+
 async function settings() {
   const s = await api('GET', '/settings');
   const put = (msg) => async (d) => { await api('PUT', '/settings', d); toast(msg); render(); };
   return [head('Settings'),
     updateSection(s),
     section('GitHub', s.githubLogin ? [h('p', { class: 'ok' }, `Connected as ${s.githubLogin}.`), btn('Disconnect', () => put('Disconnected')({ githubToken: '' }))]
-      : [h('p', {}, 'With a token, Deckhand lists your repositories and adds deploy keys and webhooks for you. On GitHub, ', h('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener' }, 'create a fine-grained token'), ' with access to your repositories and these repository permissions: Administration (read and write) and Webhooks (read and write).'),
+      : [h('p', {}, 'With a token, Deckhand lists your repositories and adds deploy keys and webhooks for you.'),
+        h('ol', {}, h('li', {}, h('a', { href: TOKEN_PAGE, target: '_blank', rel: 'noopener' }, 'Open the token page on GitHub'), '. The name, description, permissions and expiry (never) are already filled in.'),
+          h('li', {}, 'Under "Repository access", choose which repositories Deckhand may use. Choosing only the ones you need is safer.'),
+          h('li', {}, 'Press "Generate token", copy it and paste it here. It never expires, so delete it on GitHub if you stop using Deckhand.')),
         form(field('GitHub token', 'githubToken', { type: 'password', required: true, autocomplete: 'off' }), 'Connect', put('Connected to GitHub'))]),
     section('Panel address', h('p', {}, s.panel?.ssl ? ['The panel is at ', h('a', { href: `https://${s.panel.domain}` }, `https://${s.panel.domain}`), '.'] : 'Give the panel its own domain to get rid of the browser\'s certificate warning. Point an A record at this server first. The certificate comes from Let\'s Encrypt; applying accepts their terms of service.'),
       form(field('Domain', 'domain', { value: s.panel?.domain ?? '', mono: true, placeholder: 'panel.example.com', hint: `The panel also stays available at the server's IP address on port ${s.port}.` }), 'Apply', async (d) => { await jobDialog(await api('PUT', '/settings/panel-domain', d)); render(); })),
