@@ -109,10 +109,12 @@ systemctl kill -s KILL deckhand-app-shop.backend; sleep 6; has "$(curl -s "127.0
 [ "$(systemctl is-enabled deckhand)" = enabled ] || bad "panel not set to start at boot"
 has "$(timeout 3 curl -skN -b "$JAR" "$B/api/projects/shop/services/backend/logs" || true)" 'event: log' "live logs"
 
-step "A command that asks a question"
-J=$(api POST /projects/shop/services/backend/console '{"command":"test -t 0 && read -p name: n && echo hello-$n-$(id -un)"}')
-sleep 2; api POST "/jobs/$(jq -r .id <<<"$J")/input" '{"text":"Ada"}' >/dev/null; job "$J"
-has "$(curl -skN -m 3 -b "$JAR" "$B/api/jobs/$(jq -r .id <<<"$J")/stream" || true)" 'hello-Ada-dh-shop' "answered as the project's account"
+step "Terminal"
+T=$(api POST /terminals '{"cols":90,"rows":20,"project":"shop","service":"backend"}' | jq -r .id)
+sleep 2; api POST "/terminals/$T/input" '{"data":"read -p name: n && echo hello-$n-$(id -un)\r"}' >/dev/null
+sleep 1; api POST "/terminals/$T/input" '{"data":"Ada\r"}' >/dev/null; sleep 1
+has "$(curl -skN -m 3 -b "$JAR" "$B/api/terminals/$T/stream" || true)" 'hello-Ada-dh-shop' "typed in the project's terminal"
+api DELETE "/terminals/$T" >/dev/null
 
 databases() { # engine
   step "Databases: $1"

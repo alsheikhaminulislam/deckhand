@@ -16,6 +16,12 @@ case "${1:-help}" in
     echo "New password: $PASSWORD"
     echo "Everyone who was signed in has been signed out." ;;
   update)
+    # The panel's own terminal stops when the panel restarts, so the update must run outside it.
+    if [ -n "${DECKHAND_TERMINAL:-}" ]; then
+      systemd-run --unit=deckhand-update --collect --setenv=HOME=/root /usr/local/bin/deckhand update
+      echo "Updating in the background. The panel restarts in a moment; then sign in again."
+      exit 0
+    fi
     RESULT=/var/lib/deckhand/update-result
     BEFORE=$(git -C "$HOME_DIR" rev-parse HEAD)
     echo running > "$RESULT"
@@ -24,6 +30,7 @@ case "${1:-help}" in
       echo "The new version could not be downloaded. Nothing was changed." >&2; exit 1
     fi
     AFTER=$(git -C "$HOME_DIR" rev-parse HEAD)
+    [ "$BEFORE" = "$AFTER" ] || echo "$BEFORE" > /var/lib/deckhand/update-from
     if [ "$BEFORE" = "$AFTER" ]; then echo ok > "$RESULT"; echo "You already have the newest version."; exit 0; fi
     if bash "$HOME_DIR/install.sh"; then echo ok > "$RESULT"; echo "Updated."; exit 0; fi
     echo "The new version did not start. Putting the previous one back." >&2
@@ -36,6 +43,7 @@ case "${1:-help}" in
       echo "The previous version could not be put back. \"deckhand logs\" shows why." >&2
     fi
     exit 1 ;;
+  upgrade-postgres) exec bash "$HOME_DIR/bin/postgres.sh" upgrade ;;
   uninstall)
     read -r -p "Remove the Deckhand panel? Your projects, databases and sites keep running. [y/N] " a
     [ "$a" = y ] || [ "$a" = Y ] || exit 0
@@ -53,6 +61,7 @@ deckhand reset-password   make a new password
 deckhand logs             follow the panel's log (Ctrl+C to leave)
 deckhand restart          restart the panel (your projects keep running)
 deckhand update           get the newest version from GitHub
+deckhand upgrade-postgres move your databases to a newer PostgreSQL
 deckhand uninstall        remove the panel, keep your projects running
 HELP
     ;;

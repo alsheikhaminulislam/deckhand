@@ -11,6 +11,24 @@ export function h(tag, props, ...kids) {
   return el;
 }
 
+export function icon(name) {
+  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), use = document.createElementNS(NS, 'use');
+  svg.setAttribute('class', 'icon'); svg.setAttribute('aria-hidden', 'true'); use.setAttribute('href', `/icons.svg#${name}`);
+  svg.append(use); return svg;
+}
+export const enc = encodeURIComponent;
+export const section = (title, ...kids) => h('section', {}, title && h('h2', {}, title), kids);
+/** A bordered block for forms and text. */
+export const panel = (...kids) => h('div', { class: 'panel' }, kids);
+export const facts = (list) => h('dl', { class: 'facts' }, list.filter(Boolean).map(([label, value, used]) => {
+  const bar = used != null && h('i', { class: used > 0.9 && 'hot' });
+  if (bar) bar.style.width = `${Math.min(100, Math.max(1, used * 100))}%`;
+  return h('div', {}, h('dt', {}, label), h('dd', {}, value), bar && h('div', { class: 'bar' }, bar));
+}));
+export const grid = (columns, rows) => h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, columns.map((c) => h('th', {}, c)))), h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', { class: 'cell', title: c }, c)))))));
+const STATES = { running: 'ok', live: 'ok', success: 'ok', crashing: 'bad', failed: 'bad', stopped: 'mute', 'not deployed': 'mute', busy: 'warn busy' };
+export const badge = (s, text = s) => h('span', { class: `state ${STATES[s] ?? 'warn'}` }, text);
+
 export async function api(method, path, body) {
   const res = await fetch(`/api${path}`, { method, headers: { 'x-deckhand': '1', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) })
     .catch(() => { throw new Error('The panel did not answer. Check your connection and try again.'); });
@@ -32,6 +50,7 @@ export function toast(text) {
 /** A button that runs an async action, blocks double clicks and shows errors. */
 export function btn(label, onclick, cls = '') {
   const b = h('button', { type: 'button', class: `btn ${cls}` }, label);
+  if (Array.isArray(label) && label.length === 1) b.classList.add('icononly');
   b.addEventListener('click', async () => {
     b.disabled = true;
     try { await onclick(); } catch (e) { toast(e.message); } finally { b.disabled = false; }
@@ -85,6 +104,16 @@ export const copyable = (text) => h('div', { class: 'copy' }, h('code', {}, text
   try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Select the text and copy it by hand.'); }
 }, 'sm'));
 
+/** One login detail. Secret ones stay hidden until asked for; Copy always copies the real value. */
+export function detail(label, value, secret) {
+  const code = h('code', {}, secret ? '••••••••••••' : value);
+  let shown = !secret;
+  const eye = secret && btn('Show', () => { shown = !shown; code.textContent = shown ? value : '••••••••••••'; eye.textContent = shown ? 'Hide' : 'Show'; }, 'sm');
+  return h('div', { class: 'detail' }, h('span', {}, label), code, h('span', { class: 'row' }, eye, btn('Copy', async () => {
+    try { await navigator.clipboard.writeText(value); toast('Copied'); } catch { toast('Show the value, select it and copy it by hand.'); }
+  }, 'sm')));
+}
+
 const ansi = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\x1b[=>]/g;
 export const clean = (t) => t.replace(ansi, '').replace(/\r+\n/g, '\n').replace(/[^\n]*\r/g, '');
 
@@ -115,7 +144,7 @@ export function jobDialog(job) {
       status.className = `state ${r.status === 'success' ? 'ok' : 'bad'}`;
       status.textContent = r.status === 'success' ? 'Finished' : 'Failed';
     }), h('p', {}), btn('Close', () => d.close()));
-    d.style.maxWidth = '860px';
+    d.style.maxWidth = '880px';
     d.addEventListener('close', done);
   });
 }
@@ -127,3 +156,11 @@ export function ago(t) {
   for (const [n, u] of [[86400, 'day'], [3600, 'hour'], [60, 'minute']]) if (s >= n) { const v = Math.floor(s / n); return `${v} ${u}${v > 1 ? 's' : ''} ago`; }
   return 'just now';
 }
+
+/** Draws the current page again. */
+export const render = () => dispatchEvent(new Event('rerender'));
+export const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
+export const head = (title, sub, actions, crumbs) => h('header', { class: 'top' }, h('div', {},
+  crumbs && h('div', { class: 'crumb' }, crumbs.flatMap(([t, href], i) => [i ? ' / ' : '', h('a', { href }, t)])),
+  h('h1', {}, title), sub && h('div', { class: 'sub' }, sub)), h('div', { class: 'row' }, actions));
+export const tabs = (base, list, current) => h('div', { class: 'tabs' }, list.map(([id, label]) => h('a', { href: `${base}/${id}`, 'aria-current': id === current && 'page' }, label)));

@@ -18,9 +18,11 @@ writeFileSync(at('nginx/sites-enabled/old-site'), 'server { server_name taken.ex
 const u = await import('../lib/util.js');
 const { render } = await import('../lib/nginx.js');
 const { suggest } = await import('../lib/deploy.js');
-const { createTableSql } = await import('../lib/db.js');
+const { createTableSql, lastDue, nextDue, replaceLogin } = await import('../lib/db.js');
+const { explain } = await import('../lib/explain.js');
+const { checkForPushes } = await import('../lib/deploy.js');
 const { setPassword } = await import('../lib/auth.js');
-const { calls } = await import('./fake-system.js');
+const { calls, fake } = await import('./fake-system.js');
 await setPassword('correct horse battery');
 await import('../server.js');
 after(() => { rmSync(dir, { recursive: true, force: true }); setTimeout(() => process.exit(process.exitCode ?? 0), 200); });
@@ -131,11 +133,64 @@ test('a project with an API and a website, from creation to push deploy', async 
   assert.deepEqual([latest.trigger, latest.status], ['push', 'success']);
 });
 
-test('console commands can ask questions', async () => {
-  const { data: job } = await call('POST', '/projects/my-shop/services/backend/console', { command: 'npm run create-owner' });
-  await u.sleep(50);
-  assert.equal((await call('POST', `/jobs/${job.id}/input`, { text: 'Ada' })).status, 200);
-  assert.equal((await jobEnd(job.id)).status, 'success');
+test('new commits are found without a webhook, and only once', async () => {
+  const count = async () => (await call('GET', '/projects/my-shop')).data.deployments.length;
+  const before = await count();
+  await checkForPushes(); assert.equal(await count(), before, 'nothing new');
+  fake.remote = 'b'.repeat(40);
+  await checkForPushes(); assert.equal(await count(), before + 1);
+  for (let i = 0; i < 50 && (await call('GET', '/projects/my-shop')).data.busy; i++) await u.sleep(50);
+  fake.remote = 'a'.repeat(40);
+  await checkForPushes(); assert.equal(await count(), before + 1);
+  await call('PATCH', '/projects/my-shop', { autoDeploy: false });
+  fake.remote = 'c'.repeat(40);
+  await checkForPushes(); assert.equal(await count(), before + 1, 'switched off');
+});
+
+test('a start clears old crash counts first', () => {
+  const unit = 'deckhand-app-my-shop.backend.service', order = calls.filter((c) => c.cmd === 'systemctl' && c.args.includes(unit)).map((c) => c.args[0]);
+  assert.ok(order.indexOf('reset-failed') > -1 && order.indexOf('reset-failed') < order.indexOf('start'));
+});
+
+test('start errors become one plain sentence', () => {
+  assert.match(explain('Error: CREDENTIALS_KEY must be 32 random bytes in base64. See API/.env.example'), /CREDENTIALS_KEY must be/);
+  assert.match(explain('Error: No database configured. Set DATABASE_URL'), /Insert database login/);
+  assert.match(explain('error: password authentication failed for user "shop"'), /login of "shop"/);
+  assert.match(explain("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'pg' imported from x"), /"pg" was not found/);
+  assert.equal(explain('Listening on port 4000\nnpm warn deprecated x'), '');
+});
+
+test('terminals', async () => {
+  assert.equal((await fetch(`${BASE}/api/terminals`)).status, 401);
+  const t = (await call('POST', '/terminals', { cols: 90, rows: 20 })).data;
+  const res = await fetch(`${BASE}/api/terminals/${t.id}/stream`, { headers: { cookie } });
+  const reader = res.body.getReader(); let seen = '';
+  const until = async (text) => { while (!seen.includes(text)) { const { value, done } = await reader.read(); if (done) break; seen += Buffer.from(value).toString(); } assert.ok(seen.includes(text), seen); };
+  await call('POST', `/terminals/${t.id}/input`, { data: 'uptime\r' });
+  await until('ran: uptime');
+  assert.ok(!seen.includes('7777'), 'the device name is not shown');
+  await call('POST', `/terminals/${t.id}/size`, { cols: 120, rows: 30 });
+  assert.deepEqual(calls.findLast((c) => c.cmd === 'stty').args, ['-F', '/dev/pts/7', 'cols', '120', 'rows', '30']);
+  const own = (await call('POST', '/terminals', { project: 'my-shop', service: 'backend' })).data;
+  assert.equal(calls.findLast((c) => c.cmd === 'script').user, 'dh-my-shop');
+  await call('DELETE', `/terminals/${t.id}`); await call('DELETE', `/terminals/${own.id}`);
+  await until('event: end');
+  assert.deepEqual((await call('GET', '/terminals')).data, []);
+});
+
+test('backup times', () => {
+  const at = (s) => new Date(s), day = { every: 24, at: '03:00' };
+  assert.deepEqual(lastDue(day, at('2027-01-05T02:59')), at('2027-01-04T03:00'));
+  assert.deepEqual(lastDue(day, at('2027-01-05T03:00')), at('2027-01-05T03:00'));
+  assert.deepEqual(lastDue({ every: 6, at: '03:00' }, at('2027-01-05T02:00')), at('2027-01-04T21:00'));
+  assert.deepEqual(lastDue({ every: 168, at: '03:00', weekday: 1 }, at('2027-01-04T01:00')), at('2026-12-28T03:00'));
+  assert.equal(nextDue({ every: 168, at: '03:00', weekday: 1 }, at('2027-01-04T04:00')), at('2027-01-11T03:00').getTime());
+});
+
+test('a new database login reaches .env text', () => {
+  const env = 'A=1\n# PGUSER=shop\nDATABASE_URL=postgresql://shop:oldpass@127.0.0.1:5432/shop\nPGUSER=shop\nPGPASSWORD="oldpass"\nPGDATABASE=shop';
+  assert.equal(replaceLogin(env, { user: 'shop', password: 'oldpass' }, { user: 'neu', password: 'newpass' }),
+    'A=1\n# PGUSER=shop\nDATABASE_URL=postgresql://neu:newpass@127.0.0.1:5432/shop\nPGUSER=neu\nPGPASSWORD=newpass\nPGDATABASE=shop');
 });
 
 test('databases', async () => {
@@ -152,6 +207,22 @@ test('databases', async () => {
   assert.equal((await jobEnd(b.data.id)).status, 'success');
   assert.equal((await call('GET', '/databases/postgres/myapp')).data.backups.length, 1);
   assert.equal((await call('GET', '/databases/postgres/myapp/backups/..%2F..%2Fx')).status, 404);
+  const D = '/databases/postgres/myapp', file = (await call('GET', D)).data.backups[0].file;
+  const tar = await fetch(`${BASE}/api${D}/backups.tar?file=${file}`, { headers: { cookie } });
+  assert.ok(Buffer.from(await tar.arrayBuffer()).includes('demo backup'));
+  assert.equal((await call('GET', `${D}/backups.tar?file=../x`)).status, 404);
+  assert.equal((await call('POST', `${D}/backups/delete`, { files: ['../x'] })).status, 404);
+  assert.equal((await call('POST', `${D}/backups/delete`, { files: [file] })).data.deleted, 1);
+  assert.equal((await call('PATCH', D, { autoBackup: true, every: 12, at: '25:00', keep: 5 })).status, 400);
+  assert.equal((await call('PATCH', D, { autoBackup: true, every: '12', at: '04:30', weekday: '0', keep: '5' })).status, 200);
+  assert.deepEqual((await call('GET', D)).data.schedule, { every: 12, at: '04:30', weekday: 0, keep: 5 });
+  await call('PUT', '/projects/my-shop/services/backend/env', { env: d.credentials.env });
+  assert.equal((await call('PUT', `${D}/login`, { user: 'myapp', password: "x'; DROP" })).status, 400);
+  const changed = await call('PUT', `${D}/login`, { user: 'newuser', password: '', updateProjects: true });
+  assert.deepEqual(changed.data, { updated: ['backend'], problems: [] });
+  const now = (await call('GET', D)).data.credentials;
+  assert.equal(now.user, 'newuser'); assert.notEqual(now.password, d.credentials.password);
+  assert.equal((await call('GET', '/projects/my-shop/services/backend/env')).data.env, now.env);
 });
 
 test('deleting a project removes its files', async () => {

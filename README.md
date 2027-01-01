@@ -50,6 +50,7 @@ It is safe on a server that is already in use. Existing Nginx sites, PM2 apps an
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | Normal after you reinstall a server. On your computer, run `ssh-keygen -R YOUR_SERVER_IP` and connect again. If you did not reinstall it, do not connect; ask your provider. |
 | `Waiting for cache lock` | Another update is running. Wait a few minutes. If it does not end, see below. |
 | The page does not open | Allow port 8787 in your provider's firewall. `deckhand status` shows whether the panel runs. |
+| `syntax error` in a PostgreSQL migration that works on your computer | The server's PostgreSQL may be older than yours. Run `deckhand upgrade-postgres`. |
 
 **When the cache lock does not go away,** an earlier update may be waiting for an answer. Do not reboot or delete the lock file. See what it is waiting for:
 
@@ -68,12 +69,24 @@ pkill -f openssh-server.postinst; pkill -f 'ucf --three-way'; timeout 120 bash -
 1. **Settings → GitHub:** connect a token (optional). Deckhand then adds keys and webhooks for you.
 2. **Databases:** install PostgreSQL or MySQL if needed, and create a database.
 3. **Projects → Add a project:** choose the repository and branch.
-4. **Look for services:** Deckhand suggests what it finds in each folder. Press **Set up** on the ones you want.
+4. **Choose what to run:** Deckhand looks through the folders and works out how to build and start each one. Tick the ones you want.
 5. **Environment:** paste your `.env`. "Insert database login" adds the database settings.
 6. **Deploy now.**
 7. **Domain:** add an A record for the domain that points to the server, then enter the domain and press **Apply**.
 
 Your app must listen on the `PORT` environment variable, for example `app.listen(process.env.PORT)`.
+
+New code on the branch goes live by itself. Deckhand looks at GitHub every 2 minutes; with the webhook connected (project → **Options**) it starts within seconds.
+
+If a deploy fails, the reason is shown under **Deploys**, and **Log** has every detail.
+
+## Terminal
+
+Press **Terminal** at the top, or Ctrl + `, for a root shell on the server. It keeps running when you change pages or reload, and closes after 30 minutes with nobody looking. **Terminal here** on a service opens one in its folder, as the project's own limited account.
+
+## Backups
+
+Each database has its own schedule under **Backups**: how often, at what time and how many to keep. You can download, restore or delete backups there, one or many at once. They hold the database only, not files your app saves on the server.
 
 ## Move an app you set up by hand
 
@@ -93,6 +106,7 @@ Keep the old one running until the new one works.
 | `deckhand reset-password` | Makes a new password |
 | `deckhand status` / `logs` / `restart` | Checks or restarts the panel. Projects keep running |
 | `deckhand update` | Installs the newest version from GitHub |
+| `deckhand upgrade-postgres` | Moves your databases from an older PostgreSQL to version 18. Saves a copy first |
 | `deckhand uninstall` | Removes the panel. Projects and databases keep running |
 
 To use another port: `DECKHAND_PORT=9443 bash /opt/deckhand/install.sh`
@@ -124,4 +138,4 @@ Copy `/var/lib/deckhand` and `/var/backups/deckhand` to another computer now and
 
 ## Development
 
-`npm run demo` opens the panel on your own computer with a pretend server behind it. `npm test` runs the quick tests. `test/e2e.sh` installs and uses Deckhand for real; run it only on a throwaway Ubuntu machine. There are no npm dependencies.
+`npm run demo` opens the panel on your own computer with a pretend server behind it. `npm test` runs the quick tests. `test/e2e.sh` installs and uses Deckhand for real; run it only on a throwaway Ubuntu machine. There are no npm dependencies to install; `public/vendor` holds copies of xterm.js and the Geist fonts with their licenses.

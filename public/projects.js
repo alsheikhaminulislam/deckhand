@@ -1,0 +1,222 @@
+// Projects and their services.
+import { h, api, enc, go, render, head, tabs, section, panel, facts, badge, icon, toast, btn, field, check, form, dialog, confirmTyped, confirmClick, copyable, stream, jobDialog, clean, bytes, ago } from './ui.js';
+import { openTerminal } from './terminal.js';
+
+export const usage = (s) => [['Processor', `${Math.round((s.load / s.cores) * 100)}%`, s.load / s.cores], ['Memory', `${bytes(s.memory.used)} of ${bytes(s.memory.total)}`, s.memory.used / s.memory.total], ['Disk', `${bytes(s.disk.used)} of ${bytes(s.disk.total)}`, s.disk.used / s.disk.total]];
+
+export async function projects() {
+  const [list, s] = await Promise.all([api('GET', '/projects'), api('GET', '/server').catch(() => null)]);
+  const add = h('a', { class: 'btn main', href: '#/new' }, icon('plus'), 'Add a project');
+  if (!list.length) {
+    return [head('Projects'), h('div', { class: 'empty' }, h('h2', {}, 'Put your first project online'),
+      h('p', {}, 'Choose a GitHub repository and tick the folders you want to run. Deckhand keeps them running after crashes and reboots, and updates them each time you push.'), add)];
+  }
+  return [head('Projects', null, add), s && facts(usage(s)),
+    h('div', { class: 'list' }, list.map((p) => {
+      const bad = p.services.find((x) => ['crashing', 'failed'].includes(x.status.state));
+      const state = p.busy ? ['busy', 'deploying'] : bad ? [bad.status.state] : p.services.length && p.services.every((x) => ['running', 'live'].includes(x.status.state)) ? ['running'] : p.services.some((x) => x.deployed) ? ['stopped', 'partly stopped'] : ['not deployed'];
+      const domain = p.services.flatMap((x) => x.domains)[0], last = p.deployments[0];
+      return h('a', { class: 'item', href: `#/p/${p.id}` }, h('div', {}, h('strong', {}, p.name), h('div', { class: 'small mute' }, `${p.repo.github ?? p.repo.url}, ${p.branch}`)),
+        h('div', { class: 'small' }, domain ?? h('span', { class: 'mute' }, 'No domain yet'), last && h('div', { class: last.status === 'failed' ? 'bad' : 'mute' }, `${last.status === 'failed' ? 'Last deploy failed' : 'Last deploy'} ${ago(last.startedAt)}`)), badge(...state));
+    }))];
+}
+
+export async function newProject() {
+  const s = await api('GET', '/settings');
+  let repos = [], note = null;
+  if (s.githubLogin) { try { repos = await api('GET', '/github/repos'); } catch (e) { note = e.message; } }
+  const f = form([
+    field('Repository', 'repo', { required: true, list: 'repos', placeholder: 'owner/name', hint: repos.length ? `Start typing to search the ${repos.length} repositories of ${s.githubLogin}.` : 'For example yourname/yourproject, or paste its GitHub address.' }),
+    h('datalist', { id: 'repos' }, repos.map((r) => h('option', { value: r.name }))),
+    h('div', { class: 'two' }, field('Project name', 'name', { required: true, maxlength: 40 }), field('Branch to deploy', 'branch', { value: 'main' })),
+    check('This repository is private', 'private', true),
+  ], 'Add project', async (d) => { const p = await api('POST', '/projects', d); if (p.warning) toast(p.warning); go(`#/p/${p.id}`); });
+  f.elements.repo.addEventListener('input', () => {
+    const r = repos.find((x) => x.name === f.elements.repo.value);
+    if (!f.elements.name.dataset.typed) f.elements.name.value = f.elements.repo.value.replace(/\.git$/, '').split('/').pop().slice(0, 40);
+    if (r) { f.elements.branch.value = r.branch; f.elements.private.checked = r.private; }
+  });
+  f.elements.name.addEventListener('input', () => { f.elements.name.dataset.typed = '1'; });
+  return [head('Add a project', null, null, [['Projects', '#/']]), note && h('div', { class: 'note bad' }, note),
+    !s.githubLogin && h('div', { class: 'note' }, h('p', {}, h('a', { href: '#/settings' }, 'Connect GitHub in Settings'), ' to pick from your repositories and have the access key and webhook added for you. Without it you paste the key into GitHub yourself.')), panel(f)];
+}
+
+const deployNow = async (p, body = {}) => { await api('POST', `/projects/${p.id}/deploy`, body); go(`#/p/${p.id}/deploys`); };
+
+export async function project(id, tab = 'services', sid, stab) {
+  if (tab === 's') return service(id, sid, stab);
+  if (tab === 'github') tab = 'options';
+  const p = await api('GET', `/projects/${enc(id)}`), base = `#/p/${p.id}`;
+  const views = { services: projectServices, deploys: projectDeploys, options: projectOptions };
+  if (!views[tab]) tab = 'services';
+  return [head(p.name, `${p.repo.github ?? p.repo.url}, ${p.branch}${p.currentCommit ? `, at ${p.currentCommit.slice(0, 7)}` : ''}${p.autoDeploy ? ', updates itself' : ''}`,
+    p.services.length > 0 && btn(p.busy ? 'Deploying' : 'Deploy now', () => (p.busy ? go(`${base}/deploys`) : deployNow(p)), 'main'), [['Projects', '#/']]),
+  tabs(base, [['services', 'Services'], ['deploys', 'Deploys'], ['options', 'Options']], tab), await views[tab](p)];
+}
+
+const keySteps = (p) => [h('p', {}, 'This repository is private. On GitHub, open ', p.repo.github ? h('a', { href: `https://github.com/${p.repo.github}/settings/keys/new`, target: '_blank', rel: 'noopener' }, 'Add deploy key') : 'the repository\'s deploy keys', ', paste this key and leave "Allow write access" off. It lets this server read this repository only.'), copyable(p.publicKey)];
+
+function projectServices(p) {
+  const list = p.services.length > 0 && section(null, h('div', { class: 'list' }, p.services.map((s) => h('a', { class: 'item', href: `#/p/${p.id}/s/${s.id}` },
+    h('div', {}, h('strong', {}, s.name), h('div', { class: 'small mute' }, `${s.type === 'app' ? `App on port ${s.port}` : 'Website files'}, folder /${s.dir}`)),
+    h('div', { class: 'small' }, s.domains.length ? s.domains.join(', ') : h('span', { class: 'mute' }, 'No domain yet'),
+      s.status.memory > 0 && h('div', { class: 'mute' }, `${bytes(s.status.memory)} memory`)), badge(s.status.state)))));
+  const waiting = p.services.filter((s) => s.type === 'app' && !s.envCount && !s.deployed);
+  const last = p.deployments[0];
+  const hint = last?.status === 'failed' ? h('div', { class: 'note bad' }, h('p', {}, h('strong', {}, 'The last deploy failed. '), last.error?.split('\n')[0]), h('a', { href: `#/p/${p.id}/deploys` }, 'See the deploy'))
+    : waiting.length > 0 && h('div', { class: 'note' }, h('p', {}, 'Before the first deploy, add the settings and database login your app needs: ', waiting.map((s, i) => [i > 0 && ', ', h('a', { href: `#/p/${p.id}/s/${s.id}/env` }, `environment of ${s.name}`)]), '. Skip this if it needs none.'));
+
+  const out = h('div', {});
+  const look = async () => {
+    out.replaceChildren(h('p', { class: 'state busy warn' }, 'Downloading the repository and looking through its folders'));
+    try { const r = await api('POST', `/projects/${p.id}/scan`); out.replaceChildren(chooser(p, r)); }
+    catch (e) { out.replaceChildren(h('div', { class: 'note bad' }, h('p', { class: 'err' }, e.message)), btn('Try again', look)); }
+  };
+  if (!p.services.length) {
+    if (p.repo.private && !p.githubKeyId && !p.repoOk) return section('Give this server access', panel(...keySteps(p), h('br', {}), btn('I\'ve added it, continue', look, 'main')), h('br', {}), out);
+    look();
+    return section('What do you want to run?', out);
+  }
+  return [hint, list, section('Run something else from this repository', h('div', { class: 'row' }, btn('Look through its folders', look)), h('br', {}), out)];
+}
+
+/** Ticking a folder is enough: how to install, build and start it has been worked out already. */
+function chooser(p, { found, folders }) {
+  const fresh = found.filter((f) => !p.services.some((s) => s.dir === f.dir));
+  const rows = fresh.map((f) => {
+    const box = h('input', { type: 'checkbox', checked: fresh.length === 1 });
+    return { f, box, el: h('label', { class: 'item pick' }, box, h('div', {}, h('strong', {}, f.dir ? `/${f.dir}` : 'The main folder'), h('div', { class: 'small mute' }, f.label)),
+      h('code', { class: 'mute' }, [f.build, f.start].filter(Boolean).join(', then ') || 'Shown to visitors as it is'), btn('Change', () => serviceDialog(p, f, folders), 'sm')) };
+  });
+  const only = check('Download only the folders I use', 'only', p.onlyServiceFolders);
+  return h('div', {}, rows.length ? h('div', { class: 'list' }, rows.map((r) => r.el)) : h('p', {}, 'Nothing new was recognised. Choose a folder and say how to run it.'), h('br', {}), folders.length > 0 && rows.length > 0 && [only, h('br', {})],
+    h('div', { class: 'row' }, rows.length > 0 && btn('Add what I ticked', async () => {
+      const picked = rows.filter((r) => r.box.checked).map((r) => r.f);
+      if (!picked.length) throw new Error('Tick at least one folder.');
+      const names = new Set(p.services.map((s) => s.id));
+      for (const f of picked) {
+        let name = f.name; for (let i = 2; names.has(name.toLowerCase()); i++) name = `${f.name.slice(0, 17)}-${i}`;
+        names.add(name.toLowerCase());
+        await api('POST', `/projects/${p.id}/services`, { ...f, name });
+      }
+      await api('PATCH', `/projects/${p.id}`, { onlyServiceFolders: only.querySelector('input').checked });
+      toast('Added'); render();
+    }, 'main'), btn('Choose another folder', () => serviceDialog(p, {}, folders))));
+}
+
+function serviceFields(s, editing, folders = []) {
+  const app = s.type !== 'static';
+  return [
+    !editing && h('div', { class: 'two' }, field('Name', 'name', { value: s.name ?? '', required: true, maxlength: 20 }), field('What is it?', 'type', { value: s.type ?? 'app', options: [['app', 'A program that keeps running'], ['static', 'Website files']] })),
+    field('Folder in the repository', 'dir', { value: s.dir ?? '', mono: true, list: 'folders', placeholder: 'backend', hint: 'Leave empty for the main folder.' }), h('datalist', { id: 'folders' }, folders.map((f) => h('option', { value: f }))),
+    h('div', { 'data-for': 'app', hidden: !app }, field('Start command', 'start', { value: s.start ?? '', mono: true, placeholder: 'npm start' })),
+    h('div', { 'data-for': 'static', hidden: app, class: 'fields' }, field('Folder to publish', 'publishDir', { value: s.publishDir ?? '', mono: true, placeholder: 'dist', hint: 'Where index.html ends up, inside the folder above. Leave empty if it is right there.' }),
+      check('Single-page app (React, Vue): send every address to index.html', 'spa', s.spa ?? true)),
+    field('Build command', 'build', { value: s.build ?? '', mono: true, placeholder: 'npm run build', hint: 'Leave empty if nothing needs building.' }),
+    h('details', { open: !!(s.release || s.install || s.nginxExtra) }, h('summary', {}, 'More settings'), h('div', {},
+      field('Run before each start', 'release', { value: s.release ?? '', mono: true, placeholder: 'npm run migrate', hint: 'For example, updating database tables.' }),
+      field('Install command', 'install', { value: s.install ?? '', mono: true, placeholder: 'Chosen automatically', hint: 'Only runs when the list of libraries changes.' }),
+      h('div', { 'data-for': 'app', hidden: !app }, field('Port', 'port', { value: s.port ?? '', type: 'number', min: 1024, max: 65535, placeholder: 'Chosen automatically', hint: 'Your app receives it as PORT.' })),
+      field('Extra Nginx lines', 'nginxExtra', { value: s.nginxExtra ?? '', type: 'area', mono: true, hint: 'Added inside this site\'s server block. Checked before use.' }))),
+  ];
+}
+function serviceDialog(p, s, folders) {
+  const f = form(serviceFields(s, false, folders), 'Add', async (d) => { const r = await api('POST', `/projects/${p.id}/services`, d); dlg.close(); go(`#/p/${p.id}/s/${r.id}/env`); });
+  f.elements.type.addEventListener('change', () => f.querySelectorAll('[data-for]').forEach((el) => { el.hidden = el.dataset.for !== f.elements.type.value; }));
+  f.elements.dir.addEventListener('change', () => { if (!f.elements.name.value) f.elements.name.value = f.elements.dir.value.split('/').pop().slice(0, 20); });
+  const dlg = dialog('Run a folder', f, h('p', {}), btn('Cancel', () => dlg.close()));
+  dlg.style.maxWidth = '640px';
+}
+
+function projectDeploys(p) {
+  const running = p.deployments.find((d) => d.status === 'running');
+  const word = { push: 'New code on GitHub', manual: 'Started by you', rollback: 'Went back to this version' };
+  const good = new Set();
+  return [running && section('In progress', stream(`/jobs/${running.jobId}/stream`, () => setTimeout(render, 500))),
+    p.deployments.length ? h('div', { class: 'list' }, p.deployments.map((d) => {
+      const canGoBack = d.status === 'success' && d.commit !== p.currentCommit && !good.has(d.commit) && !p.busy;
+      if (d.status === 'success') good.add(d.commit);
+      return h('div', { class: 'item' }, h('div', {}, h('strong', {}, d.message || 'Deploy'), h('div', { class: 'small mute' }, `${d.commit.slice(0, 7)} ${ago(d.startedAt)}`)),
+        h('div', { class: 'small mute' }, word[d.trigger], d.endedAt && `, took ${Math.round((d.endedAt - d.startedAt) / 1000)} s`),
+        h('div', { class: 'row' }, badge(d.status === 'running' ? 'busy' : d.status, d.status === 'running' ? 'running' : undefined),
+          d.endedAt && btn('Log', async () => { const { log } = await api('GET', `/projects/${p.id}/deployments/${d.id}/log`); const pre = h('pre', { class: 'log' }, clean(log)); const g = dialog(d.message || 'Deploy log', pre, h('p', {}), h('div', { class: 'row' }, btn('Copy', async () => { await navigator.clipboard.writeText(clean(log)); toast('Copied'); }), btn('Close', () => g.close()))); g.style.maxWidth = '880px'; pre.scrollTop = pre.scrollHeight; }, 'sm'),
+          canGoBack && btn('Go back to this', () => confirmClick('Go back to this version?', 'The code returns to this commit and is built and started again. Changes already made to your database are not undone. The next push deploys the newest code as usual.', 'Go back', () => deployNow(p, { sha: d.commit })), 'sm')),
+        d.status === 'failed' && d.error && h('div', { class: 'wide small bad' }, d.error.split('\n').slice(0, 2).join('\n').slice(0, 400)));
+    })) : h('p', { class: 'mute' }, p.services.length ? 'Nothing deployed yet. Press "Deploy now".' : 'Choose what to run first, then deploy.'),
+    p.services.length > 0 && !p.busy && h('p', {}, h('br', {}), btn('Reinstall all libraries and deploy', () => deployNow(p, { force: true }), 'sm'))];
+}
+
+async function projectOptions(p) {
+  const [hook, { githubLogin }] = await Promise.all([api('GET', `/projects/${p.id}/hook`), api('GET', '/settings')]);
+  const url = p.repo.github && `https://github.com/${p.repo.github}/settings`, auto = p.repo.github && githubLogin;
+  const patch = (msg) => async (d) => { await api('PATCH', `/projects/${p.id}`, d); toast(msg); render(); };
+  const reachable = p.repoOk || p.githubKeyId;
+  const instant = p.lastPush || p.hookPing || (p.githubHookId && !p.hookStale);
+  const connect = async () => { await api('POST', `/projects/${p.id}/hook`); toast('Connected to GitHub'); render(); };
+  return [
+    section('Automatic updates', panel(
+      p.autoDeploy ? h('p', { class: 'state ok' }, `On: new code on ${p.branch} goes live by itself`) : h('p', { class: 'state mute' }, 'Off: new code waits until you press "Deploy now"'),
+      p.autoDeploy && h('ul', { class: 'small' },
+        h('li', {}, 'Deckhand looks at GitHub every 2 minutes. ', p.lastCheck ? (p.lastCheck.error ? h('span', { class: 'bad' }, p.lastCheck.error) : `Last looked ${ago(p.lastCheck.at)}.`) : p.deployments.length ? 'The first look is coming up.' : 'This starts after the first deploy.'),
+        h('li', {}, instant ? `The webhook is connected, so updates start within seconds.${p.lastPush ? ` Last push ${ago(p.lastPush.at)}: ${p.lastPush.message || p.lastPush.commit}` : ''}` : 'For updates within seconds, connect the webhook below. This is optional.')),
+      form([check('Put new code live automatically', 'autoDeploy', p.autoDeploy), field('Branch', 'branch', { value: p.branch })], 'Save', patch('Saved')))),
+    section('GitHub access',
+      auto && (!p.githubHookId || p.hookStale) && panel(h('p', {}, p.hookStale ? 'A better address is available for the webhook. Reconnect to use it.' : 'Add the webhook and the access key on GitHub for you.'), btn(p.hookStale ? 'Reconnect' : 'Connect now', connect, 'main')),
+      p.repo.private && h('details', { class: 'panel', open: !reachable }, h('summary', {}, 'Deploy key ', h('span', { class: reachable ? 'ok small' : 'warn small' }, reachable ? 'working' : 'not added yet')), h('div', {}, keySteps(p))),
+      h('details', { class: 'panel' }, h('summary', {}, 'Webhook ', h('span', { class: instant ? 'ok small' : 'mute small' }, instant ? 'connected' : 'not connected')), h('div', {},
+        p.githubHookId ? [h('p', {}, 'Deckhand added this webhook to the repository for you.'), auto && h('div', {}, btn('Reconnect', connect, 'sm'))]
+          : [h('p', {}, 'On GitHub, open ', url ? h('a', { href: `${url}/hooks/new`, target: '_blank', rel: 'noopener' }, 'Add webhook') : 'the webhook settings', ', choose content type application/json, and fill in:'),
+            h('div', {}, h('p', {}, 'Payload URL'), copyable(hook.url)), h('div', {}, h('p', {}, 'Secret'), copyable(hook.secret)),
+            hook.insecure && h('p', { class: 'warn' }, 'This address uses the server\'s own certificate, so choose "Disable" under SSL verification. Pushes are still checked with the secret. Once a domain has HTTPS, this page shows a better address.')]))),
+    section('Download', panel(form(check('Download only the folders my services use, not the whole repository', 'onlyServiceFolders', p.onlyServiceFolders), 'Save', patch('Saved. It applies from the next deploy.')))),
+    section('Delete project', panel(h('p', {}, 'Stops its services and removes its files, domains, certificates, webhook and deploy key from this server and GitHub. Files your app saved on this server are deleted too. Databases and the repository itself are kept.'),
+      btn('Delete project', () => confirmTyped(`Delete ${p.name}?`, 'This cannot be undone.', p.name, 'Delete project', async (confirm) => { await api('DELETE', `/projects/${p.id}`, { confirm }); go('#/'); }), 'danger'))),
+  ];
+}
+
+// ---------- one service ----------
+
+async function service(id, sid, tab) {
+  const p = await api('GET', `/projects/${enc(id)}`);
+  const s = p.services.find((x) => x.id === sid);
+  if (!s) throw new Error('That service does not exist.');
+  const app = s.type === 'app', base = `#/p/${p.id}/s/${s.id}`, path = `/projects/${p.id}/services/${s.id}`;
+  const views = { logs: serviceLogs, env: serviceEnv, domain: serviceDomain, setup: serviceSetup };
+  if (!views[tab]) tab = app ? 'logs' : 'domain';
+  const power = async (action) => { await api('POST', `${path}/power`, { action }); toast({ start: 'Started', stop: 'Stopped', restart: 'Restarted' }[action]); render(); };
+  const on = s.status.active || s.status.state === 'crashing';
+  return [head(s.name, h('span', { class: 'row' }, badge(s.status.state), app && s.status.restarts > 0 && h('span', {}, `restarted itself ${s.status.restarts} times`), s.domains[0] && h('a', { href: `${s.ssl ? 'https' : 'http'}://${s.domains[0]}`, target: '_blank', rel: 'noopener' }, s.domains[0])),
+    [s.deployed && btn([icon('terminal'), 'Terminal here'], () => openTerminal({ project: p.id, service: s.id })), app && s.deployed && on && btn('Restart', () => power('restart')), app && s.deployed && btn(on ? 'Stop' : 'Start', () => power(on ? 'stop' : 'start')), btn('Deploy now', () => deployNow(p), 'main')],
+    [['Projects', '#/'], [p.name, `#/p/${p.id}`]]),
+  tabs(base, [app && ['logs', 'Logs'], ['env', 'Environment'], ['domain', 'Domain'], ['setup', 'Setup']].filter(Boolean), tab),
+  await views[tab](p, s, path)];
+}
+
+const serviceLogs = (p, s, path) => (s.deployed || p.deployments.length ? stream(`${path}/logs`) : h('p', { class: 'mute' }, 'Logs appear here after the first deploy.'));
+
+async function serviceEnv(p, s, path) {
+  const [{ env }, { databases: dbs }] = await Promise.all([api('GET', `${path}/env`), api('GET', '/databases').catch(() => ({ databases: [] }))]);
+  const own = dbs.filter((d) => d.managed);
+  const f = form([field('Environment variables', 'env', { type: 'area', mono: true, rows: 16, value: env, placeholder: 'NODE_ENV=production\nAPI_KEY=...', hint: 'One NAME=value per line, as in a .env file. You can paste a whole file. Kept on this server only and saved as .env in the service\'s folder.' })],
+    'Save', async (d) => { const r = await api('PUT', `${path}/env`, d); toast(r.restarted ? `Saved ${r.count} variables and restarted ${s.name}` : s.deployed && s.type === 'static' ? 'Saved. Deploy again to build with the new values.' : `Saved ${r.count} variables`); });
+  f.style.maxWidth = '820px';
+  const add = (text) => { const t = f.elements.env; t.value = `${t.value.trimEnd()}${t.value.trim() ? '\n' : ''}${text}\n`; t.scrollTop = t.scrollHeight; t.focus(); };
+  const pick = h('select', { 'aria-label': 'Database' }, own.map((d, i) => h('option', { value: i }, `${d.name} (${d.engine})`))); pick.style.width = 'auto';
+  return [h('div', { class: 'row' }, own.length ? [pick, btn('Insert database login', async () => { const d = own[pick.value]; add((await api('GET', `/databases/${d.engine}/${enc(d.name)}`)).credentials.env); })] : h('a', { href: '#/db' }, 'Create a database'),
+    btn('Insert a random key', () => { const b = crypto.getRandomValues(new Uint8Array(32)); add(`SECRET_KEY=${btoa(String.fromCharCode(...b))}`); })), h('br', {}), f,
+  s.type === 'app' && h('p', { class: 'small mute' }, h('br', {}), `PORT=${s.port} is always set for you.`)];
+}
+
+async function serviceDomain(p, s, path) {
+  const { host } = await api('GET', '/settings');
+  return [h('div', { class: 'note' }, h('p', {}, 'First, at the company where you bought the domain, add an ', h('strong', {}, 'A record'), ` for each name pointing to this server's IP address${/^[\d.]+$/.test(host) ? `, ${host}` : ''}.`),
+    h('p', {}, 'On Cloudflare, set the record to "DNS only" until the certificate has been issued.')),
+  panel(form([field('Domains', 'domains', { value: s.domains.join('\n'), type: 'area', rows: 3, mono: true, placeholder: 'example.com\nwww.example.com', hint: 'One per line. Leave empty to take this service off the internet.' }),
+    check('Use HTTPS with a free Let\'s Encrypt certificate that renews itself (this accepts their terms of service)', 'https', s.ssl || !s.domains.length)],
+  'Apply', async (d) => { await jobDialog(await api('PUT', `${path}/domains`, d)); render(); }),
+  s.domains.length > 0 && h('p', { class: s.ssl ? 'state ok' : 'state warn' }, s.ssl ? 'HTTPS is on' : 'This service is on plain HTTP'))];
+}
+
+const serviceSetup = (p, s, path) => [section(null, panel(form(serviceFields(s, true), 'Save', async (d) => { await api('PATCH', path, d); toast('Saved. Deploy to use the new settings.'); render(); }))),
+  section('Remove service', panel(h('p', {}, 'Stops it and removes its domains and certificate. The project and its code stay.'),
+    btn('Remove service', () => confirmTyped(`Remove ${s.name}?`, 'Its environment variables are deleted too.', s.name, 'Remove service', async () => { await api('DELETE', path); go(`#/p/${p.id}`); }), 'danger')))];

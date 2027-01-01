@@ -1,8 +1,9 @@
 // Deckhand: HTTP server, routes, and live log streaming. No third-party packages.
 import http from 'node:http';
 import https from 'node:https';
+import { spawn } from 'node:child_process';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { readFileSync, createReadStream } from 'node:fs';
+import { readFileSync, createReadStream, existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import { cfg } from './lib/config.js';
@@ -12,7 +13,8 @@ import * as dep from './lib/deploy.js';
 import * as gh from './lib/github.js';
 import * as nginx from './lib/nginx.js';
 import * as server from './lib/server-info.js';
-import { checkUpdate, startUpdate, updateProgress, lastUpdate } from './lib/update.js';
+import * as term from './lib/terminal.js';
+import { checkUpdate, startUpdate, updateProgress, lastUpdate, about } from './lib/update.js';
 import { state, save, getProject, getService } from './lib/store.js';
 import { startJob, getJob, jobInfo } from './lib/jobs.js';
 import { run } from './lib/sys.js';
@@ -49,7 +51,7 @@ function sse(req, res) {
 
 const serviceView = async (p, s) => ({ ...s, env: undefined, envCount: Object.keys(envVars(s.env)).length, status: s.type === 'app' ? await dep.unitStatus(p, s) : { state: s.deployed ? 'live' : 'not deployed' } });
 const projectView = async (p) => ({
-  ...p, hookSecret: undefined, busy: dep.isBusy(p), hook: hookInfo(p),
+  ...p, hookSecret: undefined, lastCheck: dep.checks.get(p.id) ?? null, busy: dep.isBusy(p), hook: hookInfo(p),
   hookStale: !!p.githubHookId && p.githubHookUrl !== hookInfo(p).url,
   services: await Promise.all(p.services.map((s) => serviceView(p, s))),
 });
@@ -84,6 +86,8 @@ async function readService(p, body, existing) {
   return existing ? s : { id, name, type, env: '', domains: [], ssl: null, installHash: null, deployed: false, ...s };
 }
 
+const serverTime = () => ({ now: Date.now(), offset: -new Date().getTimezoneOffset(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+
 // ---------- routes ----------
 
 const routes = [];
@@ -94,6 +98,7 @@ route('GET', '/api/session', () => ({ ok: true, version: cfg.version }));
 route('POST', '/api/password', async ({ body, res }) => {
   if (!(await auth.checkPassword(body.current))) fail('The current password is wrong.');
   await auth.setPassword(body.next);
+  term.closeAll();
   setCookie(res, auth.createSession(), auth.sessionSeconds);
 });
 
@@ -125,6 +130,7 @@ route('PATCH', '/api/projects/:id', ({ p, body }) => {
   notBusy(p);
   if ('branch' in body) p.branch = parseBranch(body.branch);
   if ('autoDeploy' in body) p.autoDeploy = !!body.autoDeploy;
+  if ('onlyServiceFolders' in body) p.onlyServiceFolders = !!body.onlyServiceFolders;
   save();
 });
 route('DELETE', '/api/projects/:id', async ({ p, body }) => {
@@ -134,7 +140,7 @@ route('DELETE', '/api/projects/:id', async ({ p, body }) => {
   await dep.removeProjectFiles(p);
   state.projects.splice(state.projects.indexOf(p), 1); save();
 });
-route('POST', '/api/projects/:id/scan', async ({ p }) => ({ found: await dep.scan(p) }));
+route('POST', '/api/projects/:id/scan', ({ p }) => dep.scan(p));
 route('POST', '/api/projects/:id/deploy', ({ p, body }) => {
   const sha = body.sha ? (/^[a-f0-9]{40}$/.test(body.sha) ? body.sha : fail('Unknown commit.')) : null;
   return jobInfo(dep.deploy(p, { trigger: sha ? 'rollback' : 'manual', sha, force: !!body.force }));
@@ -187,20 +193,6 @@ route('POST', '/api/projects/:id/services/:sid/power', async ({ p, s, body }) =>
   const args = { start: ['enable', '--now'], stop: ['disable', '--now'], restart: ['restart'] }[body.action];
   await run('systemctl', [...args, dep.unitOf(p, s)]);
 });
-route('POST', '/api/projects/:id/services/:sid/console', ({ p, s, body }) => {
-  const command = oneLine(body.command, 'Command') || fail('Type a command first.');
-  return jobInfo(startJob(command, async (job) => {
-    job.write(`$ ${command}\n`);
-    // `script` provides a terminal, so commands that ask questions work.
-    const r = await run('script', ['-qfec', command, '/dev/null'], {
-      user: dep.userOf(p), cwd: dep.serviceDir(p, s), timeout: 60 * 60_000, allowFail: true, onData: job.write,
-      env: { HOME: join(dep.appDir(p), 'home'), USER: dep.userOf(p), TERM: 'xterm', COLUMNS: '120', ...dep.serviceEnv(s) },
-      onStart: (c) => { job.control = c; },
-    });
-    job.write(`\n[finished with exit code ${r.code}]\n`);
-    if (r.code !== 0) fail('The command did not succeed.');
-  }));
-});
 route('GET', '/api/projects/:id/services/:sid/logs', ({ p, s, req, res }) => {
   const send = sse(req, res), ac = new AbortController();
   res.on('close', () => ac.abort());
@@ -220,11 +212,23 @@ route('GET', '/api/jobs/:job/stream', ({ params, req, res }) => {
   res.on('close', () => job.listeners.delete(listener));
   return STREAM;
 });
-route('POST', '/api/jobs/:job/input', ({ params, body }) => {
-  const c = getJob(params.job).control ?? fail('This command is no longer running.');
-  c.write(`${String(body.text ?? '')}\r`);
+route('GET', '/api/terminals', () => term.listTerminals());
+route('POST', '/api/terminals', ({ body }) => {
+  const size = { cols: body.cols, rows: body.rows };
+  if (!body.project) return term.openTerminal({ ...size, label: 'root', kind: 'server', cwd: process.env.DECKHAND_FAKE ? undefined : '/root' });
+  const p = getProject(body.project), s = getService(p, body.service), dir = dep.serviceDir(p, s);
+  if (!existsSync(dir)) fail('Deploy this service once first, so its folder exists.');
+  return term.openTerminal({ ...size, label: `${p.id}/${s.id}`, kind: 'project', user: dep.userOf(p), cwd: dir, env: { HOME: join(dep.appDir(p), 'home'), USER: dep.userOf(p), ...dep.serviceEnv(s) } });
 });
-route('POST', '/api/jobs/:job/stop', ({ params }) => { (getJob(params.job).control ?? fail('This command is no longer running.')).kill(); });
+route('GET', '/api/terminals/:term/stream', ({ params, req, res }) => {
+  term.getTerminal(params.term);
+  const send = sse(req, res);
+  res.on('close', term.attach(params.term, (event, data) => { send(event, data ?? ''); if (event === 'end') res.end(); }));
+  return STREAM;
+});
+route('POST', '/api/terminals/:term/input', ({ params, body }) => { term.typeInto(params.term, body.data); });
+route('POST', '/api/terminals/:term/size', ({ params, body }) => term.resize(params.term, body.cols, body.rows));
+route('DELETE', '/api/terminals/:term', ({ params }) => { term.closeTerminal(params.term); });
 
 route('GET', '/api/databases', async () => {
   const engines = await Promise.all(['postgres', 'mysql'].map(db.engineStatus));
@@ -233,8 +237,15 @@ route('GET', '/api/databases', async () => {
 });
 route('POST', '/api/engines/:engine/install', ({ params }) => jobInfo(db.installEngine(db.engineOk(params.engine))));
 route('POST', '/api/databases/:engine', async ({ params, body }) => ({ name: await db.createDatabase(db.engineOk(params.engine), body.name) }));
-route('GET', '/api/databases/:engine/:db', async ({ d }) => ({ ...d, credentials: db.credentials(d.engine, d.name), tables: await db.listTables(d), backups: await db.listBackups(d) }));
-route('PATCH', '/api/databases/:engine/:db', ({ d, body }) => db.setAutoBackup(d, body.autoBackup));
+route('GET', '/api/databases/:engine/:db', async ({ d }) => ({ ...d, credentials: db.credentials(d.engine, d.name), tables: await db.listTables(d), backups: await db.listBackups(d), nextBackup: d.autoBackup ? db.nextDue(d.schedule) : null,
+  usedBy: db.usersOf(d).map(({ p, s }) => `${p.name} / ${s.name}`), room: await db.backupRoom(), serverTime: serverTime() }));
+route('PATCH', '/api/databases/:engine/:db', ({ d, body }) => db.setSchedule(d, body));
+route('PUT', '/api/databases/:engine/:db/login', async ({ d, body }) => {
+  if (body.updateProjects) for (const { p } of db.usersOf(d)) notBusy(p);
+  const problems = [], users = await db.changeLogin(d, body);
+  for (const { p, s } of users) await dep.applyEnv(p, s).catch((e) => problems.push(`${s.name}: ${e.message}`));
+  return { updated: users.map(({ s }) => s.name), problems };
+});
 route('DELETE', '/api/databases/:engine/:db', ({ d, body }) => (body.confirm === d.name ? db.dropDatabase(d) : fail('Type the database name exactly to delete it.')));
 route('POST', '/api/databases/:engine/:db/query', ({ d, body }) => db.query(d, body.sql));
 route('POST', '/api/databases/:engine/:db/tables', async ({ d, body }) => { await db.createTable(d, body); });
@@ -245,6 +256,16 @@ route('POST', '/api/databases/:engine/:db/drop-table', async ({ d, body }) => {
 });
 route('POST', '/api/databases/:engine/:db/backup', ({ d }) => jobInfo(startJob(`Back up ${d.name}`, async (job) => { job.step(`Backing up ${d.name}`); job.write(`Saved ${await db.backup(d)}\n`); })));
 route('POST', '/api/databases/:engine/:db/restore', async ({ d, body }) => jobInfo(await db.restore(d, str(body.file))));
+route('POST', '/api/databases/:engine/:db/backups/delete', ({ d, body }) => db.deleteBackups(d, body.files));
+route('GET', '/api/databases/:engine/:db/backups.tar', async ({ d, req, res }) => {
+  const { dir, files } = await db.backupFiles(d, new URL(req.url, 'http://x').searchParams.getAll('file'));
+  res.writeHead(200, { 'content-type': 'application/x-tar', 'content-disposition': `attachment; filename="${d.name}-backups.tar"` });
+  const tar = spawn('tar', ['-cf', '-', ...files], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
+  tar.on('error', () => res.destroy()).on('close', (code) => (code ? res.destroy() : res.end()));
+  res.on('close', () => tar.kill());
+  tar.stdout.pipe(res, { end: false });
+  return STREAM;
+});
 route('GET', '/api/databases/:engine/:db/backups/:file', async ({ d, params, res }) => {
   const path = await db.backupPath(d, params.file);
   res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': (await stat(path)).size, 'content-disposition': `attachment; filename="${basename(path)}"` });
@@ -258,7 +279,7 @@ route('POST', '/api/server/restart', ({ body }) => server.restartUnit(body.unit)
 route('POST', '/api/server/pm2', ({ body }) => server.pm2Action(body.id, body.action));
 
 const settingsView = () => ({ email: state.settings.email, githubLogin: state.settings.githubLogin, panel: state.settings.panel, host: state.settings.host, port: cfg.port, version: cfg.version });
-route('GET', '/api/settings', async () => ({ ...settingsView(), lastUpdate: await lastUpdate() }));
+route('GET', '/api/settings', async () => ({ ...settingsView(), ...(await about()), lastUpdate: await lastUpdate() }));
 route('PUT', '/api/settings', async ({ body }) => {
   if ('email' in body) {
     const email = str(body.email);
@@ -309,13 +330,16 @@ async function webhook(req, res, id) {
   const given = Buffer.from(String(req.headers['x-hub-signature-256'] ?? ''));
   if (!p || given.length !== expected.length || !timingSafeEqual(given, expected)) fail('Invalid signature.', 401);
   const event = req.headers['x-github-event'];
+  if (event === 'ping') { p.hookPing = Date.now(); save(); }
   if (event === 'ping') return json(res, 200, { ok: true, message: 'Connected.' });
   if (event !== 'push') return json(res, 200, { ok: true, message: 'Ignored: not a push.' });
   const text = raw.toString('utf8');
   let payload;
   try { payload = JSON.parse(text.startsWith('payload=') ? new URLSearchParams(text).get('payload') : text); } catch { fail('The payload is not valid JSON.'); }
   if (payload.ref !== `refs/heads/${p.branch}`) return json(res, 200, { ok: true, message: `Ignored: not the ${p.branch} branch.` });
+  p.lastPush = { at: Date.now(), commit: String(payload.after ?? '').slice(0, 7), message: String(payload.head_commit?.message ?? '').split('\n')[0].slice(0, 120) }; save();
   if (!p.autoDeploy) return json(res, 200, { ok: true, message: 'Ignored: automatic deploys are off.' });
+  if (!p.services.length) return json(res, 200, { ok: true, message: 'Ignored: nothing is set up yet.' });
   const job = dep.deploy(p, { trigger: 'push' });
   return json(res, 202, { ok: true, message: job ? 'Deploy started.' : 'Deploy queued.' });
 }
@@ -323,8 +347,10 @@ async function webhook(req, res, id) {
 // ---------- server ----------
 
 const STREAM = Symbol('response handled');
-const ASSETS = Object.fromEntries([['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'], ['/ui.js', 'ui.js', 'text/javascript'], ['/style.css', 'style.css', 'text/css'], ['/icon.svg', 'icon.svg', 'image/svg+xml']]
-  .map(([url, file, type]) => [url, { body: readFileSync(new URL(`./public/${file}`, import.meta.url)), type }]));
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', woff2: 'font/woff2' };
+const FILES = ['index.html', 'style.css', 'icon.svg', 'icons.svg', 'theme.js', 'app.js', 'ui.js', 'projects.js', 'databases.js', 'server.js', 'terminal.js',
+  'vendor/xterm.js', 'vendor/xterm.css', 'vendor/addon-fit.js', 'vendor/geist.woff2', 'vendor/geist-mono.woff2'];
+const ASSETS = Object.fromEntries(FILES.map((f) => [f === 'index.html' ? '/' : `/${f}`, { body: readFileSync(new URL(`./public/${f}`, import.meta.url)), type: TYPES[f.split('.').pop()] }]));
 
 function match(method, path) {
   const parts = path.split('/').slice(1);
@@ -339,7 +365,7 @@ function match(method, path) {
 async function handle(req, res) {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
-  res.setHeader('content-security-policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  res.setHeader('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   const path = req.url.split('?')[0];
 
   const hook = /^\/hook\/([a-z0-9-]+)$/.exec(path);
@@ -347,7 +373,7 @@ async function handle(req, res) {
 
   const asset = Object.hasOwn(ASSETS, path) && ASSETS[path];
   if (asset && req.method === 'GET') {
-    res.writeHead(200, { 'content-type': `${asset.type}; charset=utf-8`, 'cache-control': 'no-cache' });
+    res.writeHead(200, { 'content-type': asset.type, 'cache-control': 'no-cache' });
     return res.end(asset.body);
   }
   if (!path.startsWith('/api/')) return json(res, 404, { error: 'Not found.' });
@@ -369,7 +395,7 @@ async function handle(req, res) {
     return json(res, 200, { ok: true });
   }
   if (!auth.validSession(cookie(req))) fail('Please sign in.', 401);
-  if (path === '/api/logout' && req.method === 'POST') { auth.logout(cookie(req)); setCookie(res, '', 0); return json(res, 200, { ok: true }); }
+  if (path === '/api/logout' && req.method === 'POST') { auth.logout(cookie(req)); term.closeAll(); setCookie(res, '', 0); return json(res, 200, { ok: true }); }
 
   const m = match(req.method, path);
   if (!m) fail('Not found.', 404);
@@ -399,4 +425,11 @@ const app = cfg.tls
   ? https.createServer({ key: readFileSync(join(cfg.dataDir, 'tls/key.pem')), cert: readFileSync(join(cfg.dataDir, 'tls/cert.pem')) }, listener)
   : http.createServer(listener);
 app.listen(cfg.port, cfg.host, () => console.log(`Deckhand ${cfg.version} is listening on port ${cfg.port}`));
-setInterval(() => db.dailyBackups().catch((e) => console.error(e)), 5 * 60_000).unref();
+setInterval(() => db.scheduledBackups().catch((e) => console.error(e)), 60_000).unref();
+let checking = false;
+setInterval(async () => {
+  if (checking) return;
+  checking = true;
+  await dep.checkForPushes().catch((e) => console.error(e));
+  checking = false;
+}, 2 * 60_000).unref();
