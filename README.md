@@ -64,7 +64,7 @@ To use another port: `DECKHAND_PORT=9443 bash /opt/deckhand/install.sh`
 
 ## Update the panel
 
-After you push new panel code to GitHub, open **Settings → Panel updates** and press **Check for updates**. It lists what is new and whether the tests passed, and **Update the panel** installs it. If the new version does not start, the previous one is put back. Projects and databases keep running. `deckhand update` does the same from the server.
+After you push new panel code to GitHub, open **Settings → Panel updates** and press **Check for updates**. It lists what is new, and **Update the panel** installs it. If the new version does not start, the previous one is put back. Projects and databases keep running. `deckhand update` does the same from the server.
 
 Do not edit files in `/opt/deckhand` on the server: change them on your computer and push.
 
@@ -89,4 +89,4 @@ Copy `/var/lib/deckhand` and `/var/backups/deckhand` to another computer now and
 
 ## Development
 
-`npm run demo` opens the panel on your own computer with a pretend server behind it. `npm test` runs the quick tests. On GitHub, `test/e2e.sh` also installs Deckhand on real Ubuntu machines and uses it. There are no npm dependencies.
+`npm run demo` opens the panel on your own computer with a pretend server behind it. `npm test` runs the quick tests. `test/e2e.sh` installs and uses Deckhand for real; run it only on a throwaway Ubuntu machine. There are no npm dependencies.

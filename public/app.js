@@ -346,7 +346,7 @@ async function serverPage() {
     h('p', { class: 'small mute' }, `Deckhand ${s.version}, Node.js ${s.node}`)];
 }
 
-const TESTS = { passed: ['ok', 'The tests on GitHub passed.'], failed: ['bad', 'The tests on GitHub failed for this version. Better not install it.'], running: ['warn', 'The tests on GitHub are still running. Better wait for them.'], unknown: ['mute', 'No test result was found on GitHub for this version.'] };
+const TESTS = { passed: ['ok', 'The tests on GitHub passed.'], failed: ['bad', 'The tests on GitHub failed for this version. Better not install it.'], running: ['warn', 'The tests on GitHub are still running. Better wait for them.'], unknown: ['mute', ''] };
 
 function updateSection(s) {
   const out = h('div', {});
@@ -355,7 +355,7 @@ function updateSection(s) {
     if (!u.changes.length) { out.replaceChildren(h('p', { class: 'ok' }, 'You have the newest version.')); return; }
     const [cls, text] = TESTS[u.tests];
     out.replaceChildren(h('p', {}, h('strong', {}, `${u.changes.length === 30 ? 'At least 30' : u.changes.length} new change${u.changes.length > 1 ? 's' : ''}`)),
-      h('ul', {}, u.changes.map((c) => h('li', {}, c.message, ' ', h('code', { class: 'mute' }, c.commit)))), h('p', { class: cls }, text),
+      h('ul', {}, u.changes.map((c) => h('li', {}, c.message, ' ', h('code', { class: 'mute' }, c.commit)))), text && h('p', { class: cls }, text),
       btn('Update the panel', () => confirmClick('Update the panel?', `The panel restarts and you sign in again. Your projects, sites and databases keep running. ${text}`, 'Update', async () => { await api('POST', '/update'); watchUpdate(); }), u.tests === 'passed' || u.tests === 'unknown' ? 'main' : ''));
   });
   return section('Panel updates',

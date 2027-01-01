@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Deckhand on a throwaway Ubuntu machine and uses it for real. Run by GitHub Actions.
+# Installs Deckhand on a throwaway Ubuntu machine and uses it for real.
 # Do NOT run this on a server you care about.
 set -eEuo pipefail
 [ "${DECKHAND_E2E:-}" = yes ] || { echo "Only for throwaway machines. Set DECKHAND_E2E=yes to continue."; exit 1; }
