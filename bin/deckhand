@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# The "deckhand" command on the server.
+set -euo pipefail
+HOME_DIR=/opt/deckhand
+CONF=/etc/deckhand/panel.env
+[ "$(id -u)" = 0 ] || { echo "Run this as root: sudo deckhand $*" >&2; exit 1; }
+if [ -f "$CONF" ]; then set -a; . "$CONF"; set +a; fi
+
+case "${1:-help}" in
+  status)  systemctl status deckhand --no-pager ;;
+  start|stop|restart) systemctl "$1" deckhand && echo "Done." ;;
+  logs)    journalctl -u deckhand -n 100 -f ;;
+  url)     echo "https://$(hostname -I | awk '{print $1}'):${DECKHAND_PORT:-8787}" ;;
+  reset-password)
+    PASSWORD=$("${DECKHAND_NODE:-node}" "$HOME_DIR/bin/set-password.js")
+    echo "New password: $PASSWORD"
+    echo "Everyone who was signed in has been signed out." ;;
+  update)
+    RESULT=/var/lib/deckhand/update-result
+    BEFORE=$(git -C "$HOME_DIR" rev-parse HEAD)
+    echo running > "$RESULT"
+    if ! git -C "$HOME_DIR" -c core.fileMode=false pull --ff-only; then
+      echo failed > "$RESULT"
+      echo "The new version could not be downloaded. Nothing was changed." >&2; exit 1
+    fi
+    AFTER=$(git -C "$HOME_DIR" rev-parse HEAD)
+    if [ "$BEFORE" = "$AFTER" ]; then echo ok > "$RESULT"; echo "You already have the newest version."; exit 0; fi
+    if bash "$HOME_DIR/install.sh"; then echo ok > "$RESULT"; echo "Updated."; exit 0; fi
+    echo "The new version did not start. Putting the previous one back." >&2
+    git -C "$HOME_DIR" -c core.fileMode=false reset --keep "$BEFORE"
+    bash "$HOME_DIR/install.sh"
+    echo undone > "$RESULT"
+    exit 1 ;;
+  uninstall)
+    read -r -p "Remove the Deckhand panel? Your projects, databases and sites keep running. [y/N] " a
+    [ "$a" = y ] || [ "$a" = Y ] || exit 0
+    systemctl disable --now deckhand
+    rm -f /etc/systemd/system/deckhand.service /usr/local/bin/deckhand
+    rm -f /etc/nginx/sites-enabled/deckhand-panel.conf /etc/nginx/sites-available/deckhand-panel.conf
+    systemctl daemon-reload
+    nginx -t && systemctl reload nginx
+    echo "The panel is removed. Kept: /srv/deckhand (projects), /etc/deckhand, /var/lib/deckhand (settings), /var/backups/deckhand (backups), /opt/deckhand (panel code)." ;;
+  *)
+    cat <<'HELP'
+deckhand status           is the panel running?
+deckhand url              the panel's address
+deckhand reset-password   make a new password
+deckhand logs             follow the panel's log (Ctrl+C to leave)
+deckhand restart          restart the panel (your projects keep running)
+deckhand update           get the newest version from GitHub
+deckhand uninstall        remove the panel, keep your projects running
+HELP
+    ;;
+esac

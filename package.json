@@ -1,0 +1,13 @@
+{
+  "name": "deckhand",
+  "version": "1.0.0",
+  "description": "A small self-hosted control panel for deploying projects to your own Ubuntu or Debian VPS.",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/unit.test.js",
+    "demo": "node test/demo.js"
+  }
+}

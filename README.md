@@ -62,6 +62,12 @@ Keep the old one running until the new one works.
 
 To use another port: `DECKHAND_PORT=9443 bash /opt/deckhand/install.sh`
 
+## Update the panel
+
+After you push new panel code to GitHub, open **Settings → Panel updates** and press **Check for updates**. It lists what is new and whether the tests passed, and **Update the panel** installs it. If the new version does not start, the previous one is put back. Projects and databases keep running. `deckhand update` does the same from the server.
+
+Do not edit files in `/opt/deckhand` on the server: change them on your computer and push.
+
 ## Where things are
 
 | Path | Contents |
