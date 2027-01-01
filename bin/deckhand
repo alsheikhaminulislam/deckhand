@@ -27,9 +27,14 @@ case "${1:-help}" in
     if [ "$BEFORE" = "$AFTER" ]; then echo ok > "$RESULT"; echo "You already have the newest version."; exit 0; fi
     if bash "$HOME_DIR/install.sh"; then echo ok > "$RESULT"; echo "Updated."; exit 0; fi
     echo "The new version did not start. Putting the previous one back." >&2
-    git -C "$HOME_DIR" -c core.fileMode=false reset --keep "$BEFORE"
-    bash "$HOME_DIR/install.sh"
-    echo undone > "$RESULT"
+    # install.sh touches every file, and "reset --keep" refuses until Git has looked at them again.
+    git -C "$HOME_DIR" -c core.fileMode=false update-index -q --refresh || true
+    if git -C "$HOME_DIR" -c core.fileMode=false reset --keep "$BEFORE" && bash "$HOME_DIR/install.sh"; then
+      echo undone > "$RESULT"
+    else
+      echo broken > "$RESULT"
+      echo "The previous version could not be put back. \"deckhand logs\" shows why." >&2
+    fi
     exit 1 ;;
   uninstall)
     read -r -p "Remove the Deckhand panel? Your projects, databases and sites keep running. [y/N] " a

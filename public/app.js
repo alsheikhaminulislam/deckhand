@@ -360,6 +360,7 @@ function updateSection(s) {
   });
   return section('Panel updates',
     s.lastUpdate === 'undone' && h('p', { class: 'bad' }, 'The last update did not start, so the previous version was put back.'),
+    s.lastUpdate === 'broken' && h('p', { class: 'bad' }, 'The last update failed, and the previous version could not be put back completely.'),
     s.lastUpdate === 'failed' && h('p', { class: 'bad' }, 'The last update could not be downloaded.'),
     h('p', {}, `This is version ${s.version}. After you push new panel code to GitHub, install it from here.`), look, h('br', {}), h('br', {}), out);
 }
