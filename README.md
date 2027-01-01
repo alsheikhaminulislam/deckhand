@@ -78,6 +78,8 @@ Your app must listen on the `PORT` environment variable, for example `app.listen
 
 New code on the branch goes live by itself. Deckhand looks at GitHub every 2 minutes; with the webhook connected (project → **Options**) it starts within seconds.
 
+Ubuntu's own PostgreSQL can be too old for newer apps. If so, **Databases** offers an upgrade that keeps your data.
+
 If a deploy fails, the reason is shown under **Deploys**, and **Log** has every detail.
 
 ## Terminal

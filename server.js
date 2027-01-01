@@ -235,6 +235,7 @@ route('GET', '/api/databases', async () => {
   const lists = await Promise.all(engines.filter((e) => e.running).map(async (e) => db.listDatabases(e.engine).catch((err) => { e.error = err.message; return []; })));
   return { engines, databases: lists.flat(), types: db.COLUMN_TYPES, backupErrors: Object.entries(state.databases).filter(([, c]) => c.backupError).map(([k, c]) => `${k}: ${c.backupError}`) };
 });
+route('POST', '/api/engines/postgres/upgrade', () => jobInfo(db.upgradePostgres()));
 route('POST', '/api/engines/:engine/install', ({ params }) => jobInfo(db.installEngine(db.engineOk(params.engine))));
 route('POST', '/api/databases/:engine', async ({ params, body }) => ({ name: await db.createDatabase(db.engineOk(params.engine), body.name) }));
 route('GET', '/api/databases/:engine/:db', async ({ d }) => ({ ...d, credentials: db.credentials(d.engine, d.name), tables: await db.listTables(d), backups: await db.listBackups(d), nextBackup: d.autoBackup ? db.nextDue(d.schedule) : null,

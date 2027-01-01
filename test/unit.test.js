@@ -157,7 +157,16 @@ test('start errors become one plain sentence', () => {
   assert.match(explain('Error: No database configured. Set DATABASE_URL'), /Insert database login/);
   assert.match(explain('error: password authentication failed for user "shop"'), /login of "shop"/);
   assert.match(explain("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'pg' imported from x"), /"pg" was not found/);
+  assert.match(explain('  ON DELETE SET NULL (team_id)\n);\n\nsyntax error at or near "("\n'), /PostgreSQL 15 or newer/);
   assert.equal(explain('Listening on port 4000\nnpm warn deprecated x'), '');
+});
+
+test('an old PostgreSQL can be upgraded', async () => {
+  const pg = (await call('GET', '/databases')).data.engines[0];
+  assert.deepEqual([pg.version, pg.upgradeTo], ['14.15', 18]);
+  assert.equal((await call('POST', '/engines/postgres/upgrade', {})).status, 200);
+  await u.sleep(100);
+  assert.ok(calls.some((c) => c.cmd === 'bash' && /postgres\.sh$/.test(c.args[0]) && c.args[1] === 'upgrade'));
 });
 
 test('terminals', async () => {

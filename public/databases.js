@@ -11,7 +11,9 @@ export async function databases() {
       async (x) => { const r = await api('POST', `/databases/${x.engine}`, { name: x.name }); d.close(); go(`#/db/${x.engine}/${enc(r.name)}`); }), h('p', {}), btn('Cancel', () => d.close()));
   }, 'main')),
   backupErrors.map((e) => h('div', { class: 'note bad' }, `The last automatic backup failed. ${e}`)),
-  engines.map((e) => section(e.label,
+  engines.map((e) => section(e.version ? `${e.label} ${e.version}` : e.label,
+    e.upgradeTo && h('div', { class: 'note' }, h('p', {}, `This version is old, and newer apps may not work with it. Deckhand can move all databases to PostgreSQL ${e.upgradeTo}, with the same names and passwords.`),
+      btn(`Upgrade to PostgreSQL ${e.upgradeTo}`, () => confirmClick(`Upgrade to PostgreSQL ${e.upgradeTo}?`, 'All databases are saved to a file first. Apps cannot use them for a few minutes. The old version is stopped but kept.', 'Upgrade', async () => { const job = await api('POST', '/engines/postgres/upgrade'); jobDialog(job).then(render); }), 'main')),
     e.error && h('p', { class: 'err' }, e.error),
     !e.installed ? [h('p', { class: 'mute' }, 'Not installed on this server.'), btn(`Install ${e.label}`, async () => { await jobDialog(await api('POST', `/engines/${e.engine}/install`)); render(); })]
       : !e.running ? h('p', { class: 'warn' }, 'Installed, but not running. Start it from the Server page.')

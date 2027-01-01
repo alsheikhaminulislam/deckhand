@@ -42,6 +42,7 @@ function answer(cmd, args, o) {
     if (q.includes('FROM pg_database')) return 'datname,owner,size\n' + dbs.map((d) => d.join(',')).join('\n') + '\n';
     const made = q.match(/CREATE DATABASE "(\w+)"/); if (made) { dbs.push([made[1], made[1], '7500000']); return ''; }
     const gone = q.match(/DROP DATABASE "(\w+)"/); if (gone) { dbs = dbs.filter((d) => d[0] !== gone[1]); return ''; }
+    if (q.includes('server_version')) return 'server_version\n14.15 (Ubuntu 14.15-0ubuntu0.22.04.1)\n';
     if (q.includes('pg_roles')) return '?column?\n';
     if (q.includes('FROM pg_class')) return 'nspname,relname,n,size\npublic,customers,1204,212992\npublic,orders,8811,1540096\n';
     if (q.includes('information_schema.columns')) return 'n,t,i,d\nid,bigint,NO,nextval(\'customers_id_seq\'::regclass)\nname,text,NO,NULL\ncity,text,YES,NULL\n';
