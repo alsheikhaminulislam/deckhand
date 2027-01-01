@@ -10,7 +10,7 @@ const dir = mkdtempSync(join(tmpdir(), 'deckhand-'));
 const at = (n) => join(dir, n), PORT = 18787, BASE = `http://127.0.0.1:${PORT}`;
 Object.assign(process.env, {
   DECKHAND_FAKE: resolve(import.meta.dirname, 'fake-system.js'), DECKHAND_TLS: '0', DECKHAND_HOST: '127.0.0.1', DECKHAND_PORT: String(PORT),
-  DECKHAND_DATA: at('data'), DECKHAND_APPS: at('apps'), DECKHAND_ETC: at('etc'), DECKHAND_NGINX: at('nginx'), DECKHAND_SYSTEMD: at('systemd'),
+  DECKHAND_DATA: at('data'), DECKHAND_APPS: at('apps'), DECKHAND_RUNTIMES: at('runtimes'), DECKHAND_ETC: at('etc'), DECKHAND_NGINX: at('nginx'), DECKHAND_SYSTEMD: at('systemd'),
   DECKHAND_LETSENCRYPT: '/etc/letsencrypt', DECKHAND_BACKUPS: at('backups'), DECKHAND_ACME: at('acme'),
 });
 mkdirSync(at('nginx/sites-enabled'), { recursive: true });
@@ -134,7 +134,7 @@ test('a project with an API and a website, from creation to push deploy', async 
   const text = JSON.stringify((await call('GET', P)).data);
   assert.doesNotMatch(text, /hookSecret|a\$b/);
 
-  assert.match((await call('PUT', `${P}/services/backend/domains`, { domains: 'taken.example.com' })).data.error, /outside Deckhand/);
+  assert.match((await call('PUT', `${P}/services/backend/domains`, { domains: 'taken.example.com' })).data.error, /outside DeckPanel/);
   const dom = await call('PUT', `${P}/services/backend/domains`, { domains: 'api.example.com', https: true });
   const de = await jobEnd(dom.data?.id); assert.equal(de.status, 'success', de.error);
   assert.match(readFileSync(at('nginx/sites-available/deckhand-my-shop.backend.conf'), 'utf8'), /live\/deckhand-my-shop\.backend\/fullchain/);
@@ -148,6 +148,36 @@ test('a project with an API and a website, from creation to push deploy', async 
   for (let i = 0; i < 50 && (await call('GET', P)).data.busy; i++) await u.sleep(50);
   const latest = (await call('GET', P)).data.deployments[0];
   assert.deepEqual([latest.trigger, latest.status], ['push', 'success']);
+});
+
+test('other Node.js and Python versions', async () => {
+  const add = async (kind, line) => jobEnd((await call('POST', `/runtimes/${kind}`, { line })).data.id);
+  assert.deepEqual((await call('GET', '/runtimes/node/available')).data.map((v) => v.line), ['26', '24', '22', '20']);
+  for (const bad of ['22; reboot', '../22', '']) assert.equal((await call('POST', '/runtimes/node', { line: bad })).status, 400);
+  assert.equal((await call('POST', '/runtimes/__proto__', { line: '22' })).status, 404);
+  fake.badSum = true; assert.equal((await add('node', '22')).status, 'failed', 'a damaged download is refused'); fake.badSum = false;
+  assert.equal((await add('node', '22')).status, 'success');
+  const py = await add('python', '3.12'); assert.equal(py.status, 'success', py.error);
+  const list = (await call('GET', '/runtimes')).data;
+  assert.deepEqual([list.node.server, list.node.installed[0].version, list.python.installed[0].version], ['24.24.0', '22.24.0', '3.12.16']);
+
+  const P = '/projects/my-shop', file = at('etc/run/my-shop.backend.sh');
+  const script = () => readFileSync(file, 'utf8');
+  const s = (await call('GET', P)).data.services.find((x) => x.id === 'backend');
+  assert.equal((await call('PATCH', `${P}/services/backend`, { ...s, node: '20' })).status, 400, 'a version that is not installed');
+  assert.doesNotMatch(script(), /runtimes/);
+  const moved = (await call('POST', '/runtimes/node/default', { line: '22', redeploy: true })).data;
+  assert.deepEqual(moved.deploying, ['My Shop']);
+  for (let i = 0; i < 100 && (await call('GET', P)).data.busy; i++) await u.sleep(50);
+  assert.match(script(), /export PATH="[^"]*runtimes\/node\/22\.24\.0\/bin:\$PATH"/);
+  assert.match((await call('POST', '/runtimes/node/delete', { line: '22' })).data.error, /default/);
+  await call('POST', '/runtimes/node/default', { line: '' });
+  assert.match((await call('POST', '/runtimes/node/delete', { line: '22' })).data.error, /Still used by My Shop/);
+  assert.equal((await jobEnd((await call('POST', `${P}/deploy`)).data.id)).status, 'success');
+  assert.doesNotMatch(script(), /runtimes/);
+  assert.equal((await call('POST', '/runtimes/node/delete', { line: '22' })).status, 200);
+  assert.ok(!existsSync(at('runtimes/node/22.24.0')));
+  assert.match(explain('error: this app requires Node.js >=22.12'), /needs Node\.js >=22\.12/);
 });
 
 test('new commits are found without a webhook, and only once', async () => {

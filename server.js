@@ -1,4 +1,4 @@
-// Deckhand: HTTP server, routes, and live log streaming. No third-party packages.
+// DeckPanel: HTTP server, routes, and live log streaming. No third-party packages.
 import http from 'node:http';
 import https from 'node:https';
 import { spawn } from 'node:child_process';
@@ -17,6 +17,8 @@ import * as server from './lib/server-info.js';
 import * as term from './lib/terminal.js';
 import { checkUpdate, startUpdate, updateProgress, lastUpdate, about, lookForUpdate, waiting } from './lib/update.js';
 import { acceptSocket } from './lib/ws.js';
+import { addRuntime, checkLine, chosen, kindOk, listRuntimes, nodeReleases, removeRuntime, useRuntimes } from './lib/runtimes.js';
+import { preparePython } from './lib/python.js';
 import { brandIcon, refreshBrandIcon } from './lib/brand.js';
 import { state, save, getProject, getService } from './lib/store.js';
 import { startJob, getJob, jobInfo } from './lib/jobs.js';
@@ -55,6 +57,7 @@ function sse(req, res) {
 const serviceView = async (p, s) => ({ ...s, env: undefined, envCount: Object.keys(envVars(s.env)).length, status: s.type === 'app' ? await dep.unitStatus(p, s) : { state: s.deployed ? 'live' : 'not deployed' } });
 const projectView = async (p) => ({
   ...p, hookSecret: undefined, lastCheck: dep.checks.get(p.id) ?? null, busy: dep.isBusy(p), hook: hookInfo(p),
+  runtimes: Object.fromEntries(Object.entries(state.runtimes).map(([k, r]) => [k, { default: r.default, lines: Object.keys(r.installed) }])),
   hookStale: !!p.githubHookId && p.githubHookUrl !== hookInfo(p).url,
   services: await Promise.all(p.services.map((s) => serviceView(p, s))),
 });
@@ -95,6 +98,7 @@ async function readService(p, body, existing) {
     dir: relPath(body.dir), install: oneLine(body.install, 'Install command'), build: oneLine(body.build, 'Build command'),
     release: oneLine(body.release, 'Before-start command'), nginxExtra: str(body.nginxExtra),
   };
+  for (const k of ['node', 'python']) if (k in body) s[k] = checkLine(k, body[k]);
   if (type === 'app') {
     s.worker = !!body.worker;
     s.start = oneLine(body.start, 'Start command') || fail('Enter the start command, for example "npm start".');
@@ -241,7 +245,7 @@ function newTerminal(body) {
   if (!body.project) return term.openTerminal({ ...size, label: 'root', kind: 'server', cwd: process.env.DECKHAND_FAKE ? undefined : '/root' });
   const p = getProject(body.project), s = getService(p, body.service), dir = dep.serviceDir(p, s);
   if (!existsSync(dir)) fail('Deploy this service once first, so its folder exists.');
-  return term.openTerminal({ ...size, label: `${p.id}/${s.id}`, kind: 'project', user: dep.userOf(p), cwd: dir, env: { HOME: join(dep.appDir(p), 'home'), USER: dep.userOf(p), ...dep.serviceEnv(s) } });
+  return term.openTerminal({ ...size, label: `${p.id}/${s.id}`, kind: 'project', user: dep.userOf(p), cwd: dir, setup: useRuntimes(s), env: { HOME: join(dep.appDir(p), 'home'), USER: dep.userOf(p), ...dep.serviceEnv(s) } });
 }
 route('DELETE', '/api/terminals/:term', ({ params }) => { term.closeTerminal(params.term); });
 
@@ -299,6 +303,22 @@ route('POST', '/api/server/port', ({ body }) => server.setPort(body));
 route('POST', '/api/server/firewall', () => server.enableFirewall());
 route('POST', '/api/server/restart', ({ body }) => server.restartUnit(body.unit));
 route('POST', '/api/server/pm2', ({ body }) => server.pm2Action(body.id, body.action));
+
+route('GET', '/api/runtimes', () => listRuntimes());
+route('GET', '/api/runtimes/node/available', () => nodeReleases());
+route('POST', '/api/runtimes/python/setup', () => jobInfo(startJob('Set up Python', async (job) => { await preparePython(job); job.write('\nPython is ready.\n'); })));
+route('POST', '/api/runtimes/:kind', ({ params, body }) => jobInfo(addRuntime(kindOk(params.kind), body.line)));
+route('POST', '/api/runtimes/:kind/delete', async ({ params, body }) => { await removeRuntime(kindOk(params.kind), str(body.line)); });
+route('POST', '/api/runtimes/:kind/default', ({ params, body }) => {
+  const kind = kindOk(params.kind);
+  state.runtimes[kind].default = checkLine(kind, body.line); save();
+  if (!body.redeploy) return { deploying: [] };
+  // The same code again, on the new version.
+  const isOld = (p, s) => s.deployed && dep.usesPython(p, s) === (kind === 'python') && !s[kind] && (s.run?.[kind]?.dir ?? '') !== (chosen(kind, s)?.dir ?? '');
+  const deploying = state.projects.filter((p) => p.currentCommit && !dep.isBusy(p) && p.services.some((s) => isOld(p, s)));
+  for (const p of deploying) dep.deploy(p, { sha: p.currentCommit });
+  return { deploying: deploying.map((p) => p.name) };
+});
 
 const settingsView = () => ({ email: state.settings.email, githubLogin: state.settings.githubLogin, panel: state.settings.panel, host: state.settings.host, port: cfg.port, version: cfg.version });
 route('GET', '/api/settings', async () => ({ ...settingsView(), ...(await about()), lastUpdate: await lastUpdate() }));
@@ -451,7 +471,7 @@ const listener = (req, res) => handle(req, res).catch((e) => {
   const status = e instanceof UserError || e.github ? e.status : e instanceof URIError ? 400 : 500;
   if (status === 500 && !(e instanceof UserError)) console.error(e);
   if (res.headersSent) return res.destroy();
-  return json(res, status, { error: e instanceof UserError || e.github ? e.message : 'Something went wrong in the panel. See "deckhand logs" on the server.' });
+  return json(res, status, { error: e instanceof UserError || e.github ? e.message : 'Something went wrong in the panel. See "deckpanel logs" on the server.' });
 });
 
 /** Terminals talk over a WebSocket. A page on another site can open one too, so its origin must be this panel. */
@@ -481,7 +501,7 @@ const app = cfg.tls
   : http.createServer(listener);
 app.on('upgrade', upgrade);
 app.requestTimeout = 3 * 3600_000; // uploading a large backup takes a while
-app.listen(cfg.port, cfg.host, () => console.log(`Deckhand ${cfg.version} is listening on port ${cfg.port}`));
+app.listen(cfg.port, cfg.host, () => console.log(`DeckPanel ${cfg.version} is listening on port ${cfg.port}`));
 setInterval(() => db.scheduledBackups().catch((e) => console.error(e)), 60_000).unref();
 let checking = false;
 setInterval(async () => {

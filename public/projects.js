@@ -20,7 +20,7 @@ function activity(list) {
     cols.map((c, i) => { const bad = Math.ceil(c.bad / per), good = Math.min(rows - bad, Math.ceil(c.good / per));
       return svg('g', {}, svg('title', {}, `${name(c.t)}: ${c.good + c.bad} deploys${c.bad ? `, ${c.bad} failed` : ''}`), Array.from({ length: rows }, (_, n) => svg('circle', { cx: x(i), cy: y(n), r: n < good + bad ? 5.5 : 1.2, class: n < good ? 'ok' : n < good + bad ? 'bad' : 'none' })),
         (days - 1 - i) % 7 === 0 && i < days - 1 ? svg('text', { x: x(i), y: H - 6, 'text-anchor': 'middle' }, name(c.t)) : ''); }),
-    svg('rect', { x: W - 46, y: 0, width: 46, height: 17, rx: 8.5 }), svg('text', { x: W - 23, y: 12, 'text-anchor': 'middle', class: 'tag' }, 'TODAY'), svg('path', { d: `M${W - 1} 10V${H - 20}`, class: 'now' }));
+    svg('rect', { x: W - 46, y: 0, width: 46, height: 17, rx: 3 }), svg('text', { x: W - 23, y: 12, 'text-anchor': 'middle', class: 'tag' }, 'TODAY'), svg('path', { d: `M${W - 1} 10V${H - 20}`, class: 'now' }));
   return section(null, h('div', { class: 'row', style: 'margin-bottom:16px' }, h('h2', { style: 'margin:0' }, `Deploys, last ${days} days`), h('div', { class: 'legend cap' }, h('span', {}, 'Worked'), h('span', { class: 'no' }, 'Failed'))),
     h('div', { class: 'activity' }, h('div', {}, h('p', { class: 'big' }, String(recent.length)), h('p', { class: 'small mute' }, cut ? 'Or more: only the newest 25 of each project are kept.' : `deploy${recent.length > 1 ? 's' : ''} in ${used} project${used > 1 ? 's' : ''}`),
       done.length > 0 && [line('Worked', `${Math.round((worked / done.length) * 100)}%`), line('Usual time', middle >= 90 ? `${(middle / 60).toFixed(1)} min` : `${Math.round(middle)} s`)], line('Last one', ago(Math.max(...recent.map((d) => d.startedAt))))),
@@ -37,7 +37,7 @@ function needsYou(list, updates) {
     else if (!p.services.length) all.push([2, 'Set up', `Choose what to run in ${p.name}`, 'Tick the folders you want online', `#/p/${p.id}`]);
     else if (!p.deployments.length) all.push([2, 'Ready', `Deploy ${p.name} for the first time`, 'It is set up but not online yet', `#/p/${p.id}`]);
   }
-  if (updates) all.push([3, 'Update', 'A new version of Deckhand is ready', 'Your projects keep running while it installs', '#/settings']);
+  if (updates) all.push([3, 'Update', 'A new version of DeckPanel is ready', 'Your projects keep running while it installs', '#/settings']);
   return all.sort((a, b) => a[0] - b[0]);
 }
 
@@ -46,7 +46,7 @@ export async function projects() {
   const add = h('a', { class: 'btn main', href: '#/new' }, icon('plus'), 'Add a project');
   if (!list.length) {
     return [head('Projects'), h('div', { class: 'empty' }, h('h2', {}, 'Put your first project online'),
-      h('p', {}, 'Choose a GitHub repository and tick the folders you want to run. Deckhand keeps them running after crashes and reboots, and updates them each time you push.'), add)];
+      h('p', {}, 'Choose a GitHub repository and tick the folders you want to run. DeckPanel keeps them running after crashes and reboots, and updates them each time you push.'), add)];
   }
   const needs = needsYou(list, session?.updates), up = list.flatMap((p) => p.services).filter((s) => ['running', 'live'].includes(s.status.state)).length;
   const rows = section('All projects', h('div', { class: 'list' }, list.map((p) => {
@@ -133,7 +133,7 @@ function projectServices(p) {
     look();
     return section('What do you want to run?', out);
   }
-  return [hint, list, last?.status !== 'failed' && nextSteps(p), section('Add another service', h('p', { class: 'mute' }, 'Deckhand can look for folders it knows how to run, or you fill in the folder and commands yourself. The same folder can be used more than once.'),
+  return [hint, list, last?.status !== 'failed' && nextSteps(p), section('Add another service', h('p', { class: 'mute' }, 'DeckPanel can look for folders it knows how to run, or you fill in the folder and commands yourself. The same folder can be used more than once.'),
     h('div', { class: 'row' }, btn('Look through its folders', look), btn([icon('plus'), 'Set it up myself'], () => serviceDialog(p, {}, []))), h('br', {}), out)];
 }
 
@@ -161,7 +161,13 @@ function chooser(p, { found, folders }) {
     }, 'main'), btn('Choose another folder', () => serviceDialog(p, {}, folders))));
 }
 
-function serviceFields(s, editing, folders = []) {
+function versionField(p, s, kind, name) {
+  const r = p.runtimes[kind];
+  if (!r.lines.length) return null;
+  return field(`${name} version`, kind, { value: s[kind] ?? '', options: [['', `Same as Settings (${r.default || 'the server\'s own'})`], ...r.lines.map((v) => [v, `${name} ${v}`])] });
+}
+function serviceFields(p, s, editing, folders = []) {
+  const versions = [versionField(p, s, 'node', 'Node.js'), versionField(p, s, 'python', 'Python')].filter(Boolean);
   const app = s.type !== 'static';
   return [
     !editing && h('div', { class: 'two' }, field('Name', 'name', { value: s.name ?? '', required: true, maxlength: 20 }), field('What is it?', 'type', { value: s.type ?? 'app', options: [['app', 'A program that keeps running'], ['static', 'Website files']] })),
@@ -171,7 +177,8 @@ function serviceFields(s, editing, folders = []) {
     h('div', { 'data-for': 'static', hidden: app, class: 'fields' }, field('Folder to publish', 'publishDir', { value: s.publishDir ?? '', mono: true, placeholder: 'dist', hint: 'Where index.html ends up, inside the folder above. Leave empty if it is right there.' }),
       check('Single-page app (React, Vue): send every address to index.html', 'spa', s.spa ?? true)),
     field('Build command', 'build', { value: s.build ?? '', mono: true, placeholder: 'npm run build', hint: 'Leave empty if nothing needs building.' }),
-    h('details', { open: !!(s.release || s.install || s.nginxExtra) }, h('summary', {}, 'More settings'), h('div', {},
+    h('details', { open: !!(s.release || s.install || s.nginxExtra || s.node || s.python) }, h('summary', {}, 'More settings'), h('div', {},
+      versions.length ? h('div', { class: 'two' }, versions) : h('p', { class: 'small mute' }, 'Other Node.js and Python versions can be added under ', h('a', { href: '#/settings' }, 'Settings'), '.'),
       field('Run before each start', 'release', { value: s.release ?? '', mono: true, placeholder: 'npm run migrate', hint: 'For example, updating database tables. With Django: python manage.py migrate' }),
       field('Install command', 'install', { value: s.install ?? '', mono: true, placeholder: 'Chosen automatically', hint: 'Only runs when the list of libraries changes.' }),
       h('div', { 'data-for': 'app', hidden: !app }, field('Port', 'port', { value: s.port ?? '', type: 'number', min: 1024, max: 65535, placeholder: 'Chosen automatically', hint: 'Your app receives it as PORT.' })),
@@ -179,7 +186,7 @@ function serviceFields(s, editing, folders = []) {
   ];
 }
 function serviceDialog(p, s, folders) {
-  const f = form(serviceFields(s, false, folders), 'Add', async (d) => { const r = await api('POST', `/projects/${p.id}/services`, d); dlg.close(); go(`#/p/${p.id}/s/${r.id}/env`); });
+  const f = form(serviceFields(p, s, false, folders), 'Add', async (d) => { const r = await api('POST', `/projects/${p.id}/services`, d); dlg.close(); go(`#/p/${p.id}/s/${r.id}/env`); });
   f.elements.type.addEventListener('change', () => f.querySelectorAll('[data-for]').forEach((el) => { el.hidden = el.dataset.for !== f.elements.type.value; }));
   f.elements.dir.addEventListener('change', () => { if (!f.elements.name.value) f.elements.name.value = f.elements.dir.value.split('/').pop().slice(0, 20); });
   const dlg = dialog('Add a service', f, h('p', {}), btn('Cancel', () => dlg.close()));
@@ -233,14 +240,14 @@ async function projectOptions(p) {
     section('Automatic updates', panel(
       p.autoDeploy ? h('p', { class: 'state ok' }, `On: new code on ${p.branch} goes live by itself`) : h('p', { class: 'state mute' }, 'Off: new code waits until you press "Deploy now"'),
       p.autoDeploy && h('ul', { class: 'small' },
-        h('li', {}, 'Deckhand looks at GitHub every 30 seconds. ', p.lastCheck ? (p.lastCheck.error ? h('span', { class: 'bad' }, p.lastCheck.error) : `Last looked ${ago(p.lastCheck.at)}.`) : p.deployments.length ? 'The first look is coming up.' : 'This starts after the first deploy.'),
+        h('li', {}, 'DeckPanel looks at GitHub every 30 seconds. ', p.lastCheck ? (p.lastCheck.error ? h('span', { class: 'bad' }, p.lastCheck.error) : `Last looked ${ago(p.lastCheck.at)}.`) : p.deployments.length ? 'The first look is coming up.' : 'This starts after the first deploy.'),
         h('li', {}, instant ? `The webhook is connected, so updates start within seconds.${p.lastPush ? ` Last push ${ago(p.lastPush.at)}: ${p.lastPush.message || p.lastPush.commit}` : ''}` : (p.hookError ? h('span', { class: 'bad' }, `The webhook could not be added by itself. ${p.hookError}`) : githubLogin ? 'With a webhook, GitHub tells this server about a push at once. Connect it below.' : ['With a webhook, GitHub tells this server about a push at once. ', h('a', { href: '#/settings' }, 'Connect GitHub in Settings'), ' and it is added for you.']))),
       form([check('Put new code live automatically', 'autoDeploy', p.autoDeploy), field('Branch', 'branch', { value: p.branch })], 'Save', patch('Saved')))),
     section('GitHub access',
       auto && (!p.githubHookId || p.hookStale) && panel(h('p', {}, p.hookStale ? 'A better address is available for the webhook. Reconnect to use it.' : 'Add the webhook and the access key on GitHub for you.'), btn(p.hookStale ? 'Reconnect' : 'Connect now', connect, 'main')),
       p.repo.private && h('details', { class: 'panel', open: !reachable }, h('summary', {}, 'Deploy key ', h('span', { class: reachable ? 'ok small' : 'warn small' }, reachable ? 'working' : 'not added yet')), h('div', {}, keySteps(p))),
       h('details', { class: 'panel' }, h('summary', {}, 'Webhook ', h('span', { class: instant ? 'ok small' : 'mute small' }, instant ? 'connected' : 'not connected')), h('div', {},
-        p.githubHookId ? [h('p', {}, 'Deckhand added this webhook to the repository for you.'), auto && h('div', {}, btn('Reconnect', connect, 'sm'))]
+        p.githubHookId ? [h('p', {}, 'DeckPanel added this webhook to the repository for you.'), auto && h('div', {}, btn('Reconnect', connect, 'sm'))]
           : [h('p', {}, 'On GitHub, open ', url ? h('a', { href: `${url}/hooks/new`, target: '_blank', rel: 'noopener' }, 'Add webhook') : 'the webhook settings', ', choose content type application/json, and fill in:'),
             h('div', {}, h('p', {}, 'Payload URL'), copyable(hook.url)), h('div', {}, h('p', {}, 'Secret'), copyable(hook.secret)),
             hook.insecure && h('p', { class: 'warn' }, 'This address uses the server\'s own certificate, so choose "Disable" under SSL verification. Pushes are still checked with the secret. Once a domain has HTTPS, this page shows a better address.')]))),
@@ -295,6 +302,6 @@ async function serviceDomain(p, s, path) {
   s.domains.length > 0 && h('p', { class: s.ssl ? 'state ok' : 'state warn' }, s.ssl ? 'HTTPS is on' : 'This service is on plain HTTP'))];
 }
 
-const serviceSetup = (p, s, path) => [section(null, panel(form(serviceFields(s, true), 'Save', async (d) => { await api('PATCH', path, d); toast('Saved. Deploy to use the new settings.'); render(); }))),
+const serviceSetup = (p, s, path) => [section(null, panel(form(serviceFields(p, s, true), 'Save', async (d) => { await api('PATCH', path, d); toast('Saved. Deploy to use the new settings.'); render(); }))),
   section('Remove service', panel(h('p', {}, 'Stops it and removes its domains and certificate. The project and its code stay.'),
     btn('Remove service', () => confirmTyped(`Remove ${s.name}?`, 'Its environment variables are deleted too.', s.name, 'Remove service', async () => { await api('DELETE', path); go(`#/p/${p.id}`); }), 'danger')))];

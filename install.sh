@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs or updates Deckhand. Safe to run again: it keeps your projects, settings and password.
+# Installs or updates DeckPanel. Safe to run again: it keeps your projects, settings and password.
 # It does not change Nginx sites, PM2 apps or databases that are already on the server.
 set -euo pipefail
 
@@ -8,9 +8,9 @@ warn() { printf '\033[33m%s\033[0m\n' "$*"; }
 die()  { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "Run this as root: sudo bash install.sh"
-[ -d /run/systemd/system ] || die "Deckhand needs a normal Ubuntu or Debian server with systemd."
+[ -d /run/systemd/system ] || die "DeckPanel needs a normal Ubuntu or Debian server with systemd."
 . /etc/os-release
-case "${ID:-} ${ID_LIKE:-}" in *ubuntu*|*debian*) ;; *) die "Deckhand supports Ubuntu and Debian. This server runs ${PRETTY_NAME:-something else}." ;; esac
+case "${ID:-} ${ID_LIKE:-}" in *ubuntu*|*debian*) ;; *) die "DeckPanel supports Ubuntu and Debian. This server runs ${PRETTY_NAME:-something else}." ;; esac
 
 HOME_DIR=/opt/deckhand
 CONF=/etc/deckhand/panel.env
@@ -21,7 +21,7 @@ PORT=${DECKHAND_PORT:-8787}
 case "$PORT" in *[!0-9]*|'') die "DECKHAND_PORT must be a number." ;; esac
 
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
-say "Installing what Deckhand needs"
+say "Installing what DeckPanel needs"
 apt-get -o DPkg::Lock::Timeout=300 update -q
 apt-get -o DPkg::Lock::Timeout=300 install -y -q ca-certificates curl git openssl openssh-client nginx certbot ufw iproute2 procps util-linux
 
@@ -36,7 +36,7 @@ for n in /usr/bin/node /usr/local/bin/node; do
 done
 node_ok() { "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>20||(a===20&&b>=12)?0:1)'; }
 if [ -n "$NODE" ] && ! node_ok "$NODE"; then
-  [ "${UPGRADE_NODE:-0}" = 1 ] || die "This server has Node.js $("$NODE" -v); Deckhand needs 20.12 or newer.
+  [ "${UPGRADE_NODE:-0}" = 1 ] || die "This server has Node.js $("$NODE" -v); DeckPanel needs 20.12 or newer.
 Apps already running here may depend on the old version, so it was not changed.
 To install Node.js 24 in its place, run:  UPGRADE_NODE=1 bash install.sh"
   NODE=""
@@ -60,7 +60,8 @@ say "Setting up the panel"
 if [ "$SRC" != "$HOME_DIR" ]; then mkdir -p "$HOME_DIR"; cp -a "$SRC/." "$HOME_DIR/"; fi
 chown -R root:root "$HOME_DIR"; chmod -R go-w "$HOME_DIR"
 install -m 755 "$HOME_DIR/bin/deckhand" /usr/local/bin/deckhand
-install -d -m 755 /etc/deckhand /srv/deckhand /srv/deckhand/apps /var/www/deckhand-acme
+ln -sfn /usr/local/bin/deckhand /usr/local/bin/deckpanel
+install -d -m 755 /etc/deckhand /srv/deckhand /srv/deckhand/apps /srv/deckhand/runtimes /var/www/deckhand-acme
 install -d -m 700 /var/lib/deckhand /var/lib/deckhand/tls /var/lib/deckhand/logs /var/backups/deckhand
 # Keep any other settings that are already in the file.
 touch "$CONF"; chmod 600 "$CONF"
@@ -77,7 +78,7 @@ PASSWORD=""
 
 cat > /etc/systemd/system/deckhand.service <<UNIT
 [Unit]
-Description=Deckhand server panel
+Description=DeckPanel server panel
 After=network-online.target
 Wants=network-online.target
 
@@ -105,12 +106,12 @@ done
 [ "${UP:-}" = 1 ] || { journalctl -u deckhand -n 30 --no-pager; die "The panel did not start. The lines above say why."; }
 
 IP=$(hostname -I | awk '{print $1}')
-say "Deckhand is running"
+say "DeckPanel is running"
 echo "Open:      https://$IP:$PORT"
 if [ -n "$PASSWORD" ]; then
   echo "Password:  $PASSWORD"
   echo
-  echo "Save this password now; it is not shown again. (\"deckhand reset-password\" makes a new one.)"
+  echo "Save this password now; it is not shown again. (\"deckpanel reset-password\" makes a new one.)"
 else
   echo "Your password has not changed."
 fi

@@ -12,12 +12,12 @@ export async function databases() {
   }, 'main')),
   backupErrors.map((e) => h('div', { class: 'note bad' }, `The last automatic backup failed. ${e}`)),
   engines.map((e) => section(e.version ? `${e.label} ${e.version}` : e.label,
-    e.upgradeTo && h('div', { class: 'note' }, h('p', {}, `This version is old, and newer apps may not work with it. Deckhand can move all databases to PostgreSQL ${e.upgradeTo}, with the same names and passwords.`),
+    e.upgradeTo && h('div', { class: 'note' }, h('p', {}, `This version is old, and newer apps may not work with it. DeckPanel can move all databases to PostgreSQL ${e.upgradeTo}, with the same names and passwords.`),
       btn(`Upgrade to PostgreSQL ${e.upgradeTo}`, () => confirmClick(`Upgrade to PostgreSQL ${e.upgradeTo}?`, 'All databases are saved to a file first. Apps cannot use them for a few minutes. The old version is stopped but kept.', 'Upgrade', async () => { const job = await api('POST', '/engines/postgres/upgrade'); jobDialog(job).then(render); }), 'main')),
     e.error && h('p', { class: 'err' }, e.error),
     !e.installed ? [h('p', { class: 'mute' }, 'Not installed on this server.'), btn(`Install ${e.label}`, async () => { await jobDialog(await api('POST', `/engines/${e.engine}/install`)); render(); })]
       : !e.running ? h('p', { class: 'warn' }, 'Installed, but not running. Start it from the Server page.')
-        : list.some((d) => d.engine === e.engine) ? h('div', { class: 'list' }, list.filter((d) => d.engine === e.engine).map((d) => h('a', { class: 'item', href: `#/db/${d.engine}/${enc(d.name)}` }, h('div', {}, h('strong', {}, d.name), !d.managed && h('div', { class: 'small mute' }, 'Created outside Deckhand')), h('span', { class: 'small mute' }, d.autoBackup ? `Backed up ${EVERY[d.schedule.every].toLowerCase()}` : 'No automatic backups'), h('span', { class: 'small' }, bytes(d.size)))))
+        : list.some((d) => d.engine === e.engine) ? h('div', { class: 'list' }, list.filter((d) => d.engine === e.engine).map((d) => h('a', { class: 'item', href: `#/db/${d.engine}/${enc(d.name)}` }, h('div', {}, h('strong', {}, d.name), !d.managed && h('div', { class: 'small mute' }, 'Created outside DeckPanel')), h('span', { class: 'small mute' }, d.autoBackup ? `Backed up ${EVERY[d.schedule.every].toLowerCase()}` : 'No automatic backups'), h('span', { class: 'small' }, bytes(d.size)))))
           : !e.error && h('p', { class: 'mute' }, 'No databases yet.')))];
 }
 
@@ -228,7 +228,7 @@ function dbLogin(d, path) {
   c ? [section('In one line', h('p', { class: 'mute' }, 'Most apps accept this as DATABASE_URL.'), h('div', { class: 'list' }, detail('Connection address', c.url, true))),
     section('One by one', h('div', { class: 'list' }, detail('Host', c.host), detail('Port', String(c.port)), detail('Database', c.database), detail('User', c.user), detail('Password', c.password, true))),
     h('div', { class: 'row' }, btn('Change user or password', change), btn('Copy as .env lines', () => copyText(c.env)))]
-    : [h('p', {}, `This database was created outside Deckhand, so its password is not known here. Your app's existing .env file has it.${known ? ' If you change the login, apps using the old one stop working until you update them.' : ''}`),
+    : [h('p', {}, `This database was created outside DeckPanel, so its password is not known here. Your app's existing .env file has it.${known ? ' If you change the login, apps using the old one stop working until you update them.' : ''}`),
       known && btn('Set a new login', change)]];
 }
 

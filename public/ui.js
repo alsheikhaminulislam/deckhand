@@ -191,6 +191,6 @@ export const render = () => dispatchEvent(new Event('rerender'));
 export const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 export const copyText = async (text) => { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Select the text and copy it by hand.'); } };
 export const head = (title, sub, actions, crumbs) => h('header', { class: 'top' }, h('div', {},
-  h('div', { class: 'crumb' }, [['Deckhand', '#/'], ...(crumbs ?? [])].map(([t, href]) => [h('a', { href }, t), ' / ']), title),
+  h('div', { class: 'crumb' }, [['DeckPanel', '#/'], ...(crumbs ?? [])].map(([t, href]) => [h('a', { href }, t), ' / ']), title),
   h('h1', {}, title), sub && h('div', { class: 'sub' }, sub)), h('div', { class: 'row' }, actions));
 export const tabs = (base, list, current) => h('div', { class: 'tabs' }, list.map(([id, label]) => h('a', { href: `${base}/${id}`, 'aria-current': id === current && 'page' }, label)));

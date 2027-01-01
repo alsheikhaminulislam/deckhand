@@ -18,8 +18,8 @@ function switchTheme() {
 const named = (b, label) => { b.setAttribute('aria-label', label); b.title = label; return b; };
 
 const maker = () => h('a', { href: BRAND.link, target: '_blank', rel: 'noopener' }, BRAND.name);
-const footer = () => h('footer', { class: 'maker' }, h('div', { class: 'who' }, h('img', { src: '/brand-icon', alt: '', width: 36, height: 36 }), h('div', {}, h('strong', {}, BRAND.name), h('div', {}, 'Deckhand'))),
-  h('div', { class: 'legal' }, h('div', {}, 'Deckhand is powered by ', maker()), h('div', {}, `\u00a9 ${new Date().getFullYear()} ${BRAND.name}. All rights reserved.`)));
+const footer = () => h('footer', { class: 'maker' }, h('div', { class: 'who' }, h('img', { src: '/brand-icon', alt: '', width: 36, height: 36 }), h('div', {}, h('strong', {}, BRAND.name), h('div', {}, 'DeckPanel'))),
+  h('div', { class: 'legal' }, h('div', {}, 'DeckPanel is powered by ', maker()), h('div', {}, `\u00a9 ${new Date().getFullYear()} ${BRAND.name}. All rights reserved.`)));
 
 /** A small mark on Settings when a new panel version is waiting. */
 async function lookForNews() {
@@ -33,7 +33,7 @@ function frame(section) {
   if (!main?.isConnected) {
     main = h('main', {});
     root.replaceChildren(h('div', { class: 'shell' },
-      h('div', { class: 'topbar' }, h('a', { class: 'brand', href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), 'Deckhand'),
+      h('div', { class: 'topbar' }, h('a', { class: 'brand', href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), 'DeckPanel'),
         h('nav', { class: 'main', 'aria-label': 'Main' }, NAV.map(([href, label, pic]) => h('a', { href }, icon(pic), label))),
         h('div', { class: 'tools' }, named(h('button', { type: 'button', class: 'btn sm', onclick: toggleTerminal }, icon('terminal'), h('span', { class: 'label' }, 'Terminal')), 'Open or hide the terminal (Ctrl+`)'),
         named(btn([icon('theme')], switchTheme, 'ghost'), 'Light or dark'),
@@ -65,7 +65,7 @@ addEventListener('keydown', (e) => { if (e.ctrlKey && e.code === 'Backquote' && 
 
 function showLogin() {
   turn++; [...closers].forEach((c) => c()); forget(); document.querySelectorAll('dialog').forEach((d) => d.remove());
-  const f = form([h('div', {}, h('img', { src: '/icon.svg', alt: '' }), h('h1', {}, 'Sign in to Deckhand')), field('Password', 'password', { type: 'password', autocomplete: 'current-password', required: true, hint: 'Forgot it? Run "deckhand reset-password" on the server.' })],
+  const f = form([h('div', {}, h('img', { src: '/icon.svg', alt: '' }), h('h1', {}, 'Sign in to DeckPanel')), field('Password', 'password', { type: 'password', autocomplete: 'current-password', required: true, hint: 'Forgot it? Run "deckpanel reset-password" on the server.' })],
     'Sign in', async (d) => { await api('POST', '/login', d); await render(); });
   root.replaceChildren(h('div', { class: 'login' }, f, footer()));
   f.elements.password.focus();

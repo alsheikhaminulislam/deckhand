@@ -1,6 +1,7 @@
 // Stands in for Linux commands so the panel can be tried and tested on any computer. Used by demo mode and unit tests.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 
 export const calls = [];
 export const fake = { remote: 'a'.repeat(40), rules: new Set(['22/tcp', '80/tcp', '443/tcp', '8787/tcp', '3000/tcp']) };
@@ -38,6 +39,14 @@ function answer(cmd, args, o) {
     if (args[0] === 'show') return unit ? `LoadState=loaded\nActiveState=${started.has(unit) ? 'active' : 'inactive'}\nSubState=running\nNRestarts=0\nMemoryCurrent=73400320\n` : `LoadState=${/mysql|mariadb/.test(a) ? 'not-found' : 'loaded'}\nActiveState=active\n`;
     return '';
   }
+  if (cmd === 'curl') {
+    const url = args.at(-1), file = args[args.indexOf('-o') + 1];
+    if (args.includes('-o')) { writeFileSync(file, 'pretend download'); return ''; }
+    if (url.endsWith('index.json')) return JSON.stringify([['v27.0.0-alpha.1', false], ['v26.15.1', 'Lithium'], ['v25.9.0', false], ['v24.24.0', 'Krypton'], ['v24.1.0', false], ['v22.24.0', 'Jod'], ['v20.20.2', 'Iron']].map(([version, lts]) => ({ version, lts, date: '2026-12-07', files: ['linux-x64', 'linux-arm64'] })));
+    return ['x64', 'arm64'].map((x) => `${fake.badSum ? '0'.repeat(64) : createHash('sha256').update('pretend download').digest('hex')}  node-${url.split('/').at(-2)}-linux-${x}.tar.gz`).join('\n');
+  }
+  if (/uv[\\/]bin[\\/]uv$/.test(cmd)) { mkdirSync(join(o.cwd, `cpython-${a.split(' ')[2]}.16-linux-x86_64-gnu/bin`), { recursive: true }); return 'Installed Python\n'; }
+  if (cmd === 'node') return 'v24.24.0\n';
   if (cmd === '/bin/sh') return a.includes('postgresql') ? '/usr/lib/postgresql/16/bin/postgres\n' : [1, ''];
   if (cmd === 'python3') return 'Python 3.10.12\n';
   if (cmd === 'psql' && args[0] === '--version') return 'psql (PostgreSQL) 14.15 (Ubuntu 14.15-0ubuntu0.22.04.1)\n';

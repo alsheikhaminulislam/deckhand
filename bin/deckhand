@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The "deckhand" command on the server.
+# The "deckpanel" command ("deckhand", its earlier name, works too) on the server.
 set -euo pipefail
 HOME_DIR=/opt/deckhand
 CONF=/etc/deckhand/panel.env
-[ "$(id -u)" = 0 ] || { echo "Run this as root: sudo deckhand $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "Run this as root: sudo deckpanel $*" >&2; exit 1; }
 if [ -f "$CONF" ]; then set -a; . "$CONF"; set +a; fi
 
 case "${1:-help}" in
@@ -40,29 +40,29 @@ case "${1:-help}" in
       echo undone > "$RESULT"
     else
       echo broken > "$RESULT"
-      echo "The previous version could not be put back. \"deckhand logs\" shows why." >&2
+      echo "The previous version could not be put back. \"deckpanel logs\" shows why." >&2
     fi
     exit 1 ;;
   upgrade-postgres) exec bash "$HOME_DIR/bin/postgres.sh" upgrade ;;
   uninstall)
-    read -r -p "Remove the Deckhand panel? Your projects, databases and sites keep running. [y/N] " a
+    read -r -p "Remove DeckPanel? Your projects, databases and sites keep running. [y/N] " a
     [ "$a" = y ] || [ "$a" = Y ] || exit 0
     systemctl disable --now deckhand
-    rm -f /etc/systemd/system/deckhand.service /usr/local/bin/deckhand
+    rm -f /etc/systemd/system/deckhand.service /usr/local/bin/deckhand /usr/local/bin/deckpanel
     rm -f /etc/nginx/sites-enabled/deckhand-panel.conf /etc/nginx/sites-available/deckhand-panel.conf
     systemctl daemon-reload
     nginx -t && systemctl reload nginx
     echo "The panel is removed. Kept: /srv/deckhand (projects), /etc/deckhand, /var/lib/deckhand (settings), /var/backups/deckhand (backups), /opt/deckhand (panel code)." ;;
   *)
     cat <<'HELP'
-deckhand status           is the panel running?
-deckhand url              the panel's address
-deckhand reset-password   make a new password
-deckhand logs             follow the panel's log (Ctrl+C to leave)
-deckhand restart          restart the panel (your projects keep running)
-deckhand update           get the newest version from GitHub
-deckhand upgrade-postgres move your databases to a newer PostgreSQL
-deckhand uninstall        remove the panel, keep your projects running
+deckpanel status           is the panel running?
+deckpanel url              the panel's address
+deckpanel reset-password   make a new password
+deckpanel logs             follow the panel's log (Ctrl+C to leave)
+deckpanel restart          restart the panel (your projects keep running)
+deckpanel update           get the newest version from GitHub
+deckpanel upgrade-postgres move your databases to a newer PostgreSQL
+deckpanel uninstall        remove the panel, keep your projects running
 HELP
     ;;
 esac
