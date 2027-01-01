@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Installs Deckhand on a throwaway Ubuntu machine and uses it for real. Run by GitHub Actions.
 # Do NOT run this on a server you care about.
-set -euo pipefail
+set -eEuo pipefail
 [ "${DECKHAND_E2E:-}" = yes ] || { echo "Only for throwaway machines. Set DECKHAND_E2E=yes to continue."; exit 1; }
 cd "$(dirname "$0")/.."
 B=https://127.0.0.1:8787; JAR=$(mktemp)
-step() { printf '\n=== %s\n' "$*"; }
+NOW=start; LOG=$(mktemp); exec > >(tee "$LOG") 2>&1
+step() { NOW="$*"; printf '\n=== %s\n' "$*"; }
+# On failure, repeat the reason as a GitHub annotation, which can be read without opening the log.
+report() {
+  local code=$1 line=$2; [ "$code" = 0 ] && return
+  sleep 1
+  printf '::error title=%s (line %s)::%s\n' "$NOW" "$line" "$(grep -v '^Password' "$LOG" | tail -n 40 | tail -c 3500 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+}
+LINE=0; trap 'LINE=$LINENO' ERR; trap 'report $? $LINE' EXIT
 bad()  { echo "FAILED: $*" >&2; journalctl -u deckhand -n 60 --no-pager || true; exit 1; }
 has()  { case "$1" in *"$2"*) echo "ok: $3" ;; *) printf 'got: %s\n' "$1"; bad "$3" ;; esac; }
 api()  { # METHOD PATH [JSON]
@@ -96,7 +104,7 @@ step "Going back to an earlier version"
 job "$(api POST /projects/shop/deploy "{\"sha\":\"$FIRST\"}")"; has "$(curl -s "127.0.0.1:$PORT")" 'v1' "first version is back"
 
 step "Crashes and reboots"
-pkill -KILL -u dh-shop node; sleep 6; has "$(curl -s "127.0.0.1:$PORT")" 'v1' "restarted after a crash"
+systemctl kill -s KILL deckhand-app-shop.backend; sleep 6; has "$(curl -s "127.0.0.1:$PORT")" 'v1' "restarted after a crash"
 [ "$(systemctl is-enabled deckhand-app-shop.backend)" = enabled ] || bad "not set to start at boot"
 [ "$(systemctl is-enabled deckhand)" = enabled ] || bad "panel not set to start at boot"
 has "$(timeout 3 curl -skN -b "$JAR" "$B/api/projects/shop/services/backend/logs" || true)" 'event: log' "live logs"
