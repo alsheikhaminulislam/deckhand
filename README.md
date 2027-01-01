@@ -14,19 +14,54 @@ Works on Ubuntu 22.04 and 24.04. Debian 12 should work too but is not tested.
 
 ## Install
 
-Connect to your server with SSH as root, then run:
+You need a server with **Ubuntu 22.04 or 24.04**. AlmaLinux, Rocky and CentOS do not work. `grep PRETTY_NAME /etc/os-release` shows what a server runs.
+
+**1. Connect from your computer**, with your server's IP address:
 
 ```bash
-apt update && apt install -y git
-git clone https://github.com/alsheikhaminulislam/deckhand.git /opt/deckhand
-bash /opt/deckhand/install.sh
+ssh root@YOUR_SERVER_IP
+```
+
+**2. Update Ubuntu** and let it finish. A new server often has a few hundred updates waiting. This keeps the SSH settings your provider made, so it does not stop to ask about them:
+
+```bash
+apt update && DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a UCF_FORCE_CONFFOLD=1 apt -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+```
+
+**3. Install Deckhand.** Paste it as one line; each part runs only if the one before it worked:
+
+```bash
+apt install -y git && { [ -d /opt/deckhand ] || git clone https://github.com/alsheikhaminulislam/deckhand.git /opt/deckhand; } && bash /opt/deckhand/install.sh
 ```
 
 The last lines show the panel's address and your password. Save the password.
 
-Open the address. The browser warns about the certificate because the server made it itself: choose **Advanced**, then continue. To remove the warning, give the panel a domain under **Settings**. If the page does not open, allow port 8787 in your VPS provider's firewall.
+**4. Open the address.** The browser warns about the certificate because the server made it itself: choose **Advanced**, then continue. To remove the warning, give the panel a domain under **Settings**.
+
+**5. Turn on the firewall** on the **Server** page, if it is off.
 
 It is safe on a server that is already in use. Existing Nginx sites, PM2 apps and databases are left alone.
+
+### If something goes wrong
+
+| You see | What to do |
+|---|---|
+| `apt: command not found` | The server does not run Ubuntu. Reinstall it with Ubuntu 24.04 from your provider's website. This erases the server. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` | Normal after you reinstall a server. On your computer, run `ssh-keygen -R YOUR_SERVER_IP` and connect again. If you did not reinstall it, do not connect; ask your provider. |
+| `Waiting for cache lock` | Another update is running. Wait a few minutes. If it does not end, see below. |
+| The page does not open | Allow port 8787 in your provider's firewall. `deckhand status` shows whether the panel runs. |
+
+**When the cache lock does not go away,** an earlier update may be waiting for an answer. Do not reboot or delete the lock file. See what it is waiting for:
+
+```bash
+ps -eo pid,etime,args --forest | grep -E 'apt|dpkg|ucf' | grep -v grep; tail -n 15 /var/log/apt/term.log
+```
+
+If it asks about `sshd_config`, answer `2` (keep the local version) in the window where the update runs. If that window is gone, press Ctrl + C in the waiting one and run this. Keep your SSH window open until it says `ALL CLEAR`:
+
+```bash
+pkill -f openssh-server.postinst; pkill -f 'ucf --three-way'; timeout 120 bash -c 'while pgrep -x "apt|dpkg" >/dev/null; do sleep 2; done' && DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a UCF_FORCE_CONFFOLD=1 dpkg --force-confdef --force-confold --configure -a && sshd -t && echo ALL CLEAR
+```
 
 ## Put a project online
 
