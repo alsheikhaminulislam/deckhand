@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const calls = [];
-export const fake = { remote: 'a'.repeat(40) };
+export const fake = { remote: 'a'.repeat(40), rules: new Set(['22/tcp', '80/tcp', '443/tcp', '8787/tcp', '3000/tcp']) };
 const A = 'a'.repeat(40), started = new Set();
 const PKG = { backend: { scripts: { start: 'node src/server.js', migrate: 'node migrate.js' }, dependencies: { express: '5' } }, web: { scripts: { build: 'vite build' }, devDependencies: { vite: '7' } } };
 let dbs = [['shop', 'shop', '8400000'], ['legacy', 'olduser', '52000000']];
@@ -15,7 +15,7 @@ function answer(cmd, args, o) {
   if (cmd === 'install' && args[0] === '-d') { for (const d of args.slice(args.indexOf("-g") + 2)) mkdirSync(d, { recursive: true }); return ''; }
   if (cmd === 'git') {
     if (args[0] === 'init') mkdirSync(join(o.cwd, '.git'), { recursive: true });
-    if (args[0] === 'reset') { for (const d of ['backend', 'frontend', 'web']) mkdirSync(join(o.cwd, d), { recursive: true }); writeFileSync(join(o.cwd, 'frontend/index.html'), '<h1>hi</h1>'); return 'HEAD is now at aaaaaaa Add customer search\n'; }
+    if (args[0] === 'reset') { for (const d of ['backend', 'frontend', 'web', 'stats']) mkdirSync(join(o.cwd, d), { recursive: true }); writeFileSync(join(o.cwd, 'frontend/index.html'), '<h1>hi</h1>'); writeFileSync(join(o.cwd, 'stats/requirements.txt'), 'fastapi\n'); return 'HEAD is now at aaaaaaa Add customer search\n'; }
     if (args[0] === 'rev-list') return '23\n';
     if (args[0] === 'ls-remote') return `${fake.remote}\trefs/heads/main\n`;
     if (args[0] === 'log' && args[1].includes('%ct')) return 'd4d4d4d\t1798700000\tNew look and a real terminal\ne5e5e5e\t1798600000\tPick the time of each backup\n';
@@ -23,7 +23,9 @@ function answer(cmd, args, o) {
     if (args[0] === 'remote' && args[1] === 'get-url') return '';
     if (args[0] === 'rev-parse') return `${A}\n`;
     if (args[0] === 'log') return 'aaaaaaa\nAdd customer search\n';
-    if (args[0] === 'ls-tree') return 'README.md\nbackend/package.json\nbackend/src/server.js\nfrontend/index.html\nfrontend/assets/app.js\nfrontend/help/index.html\nweb/package.json\nweb/index.html\n';
+    if (args[0] === 'ls-tree') return 'README.md\nbackend/package.json\nbackend/src/server.js\nfrontend/index.html\nfrontend/assets/app.js\nfrontend/help/index.html\nweb/package.json\nweb/index.html\nstats/requirements.txt\nstats/main.py\n';
+    if (args[0] === 'show' && args[1].endsWith('stats/requirements.txt')) return 'fastapi\n';
+    if (args[0] === 'show' && args[1].endsWith('stats/main.py')) return 'from fastapi import FastAPI\napp = FastAPI()\n';
     if (args[0] === 'show') return JSON.stringify(PKG[args[1].split(':')[1].split('/')[0]] ?? {});
     return '';
   }
@@ -37,6 +39,8 @@ function answer(cmd, args, o) {
     return '';
   }
   if (cmd === '/bin/sh') return a.includes('postgresql') ? '/usr/lib/postgresql/16/bin/postgres\n' : [1, ''];
+  if (cmd === 'python3') return 'Python 3.10.12\n';
+  if (cmd === 'psql' && args[0] === '--version') return 'psql (PostgreSQL) 14.15 (Ubuntu 14.15-0ubuntu0.22.04.1)\n';
   if (cmd === 'psql') {
     const q = o.input;
     if (q.includes('FROM pg_database')) return 'datname,owner,size\n' + dbs.map((d) => d.join(',')).join('\n') + '\n';
@@ -45,14 +49,19 @@ function answer(cmd, args, o) {
     if (q.includes('server_version')) return 'server_version\n14.15 (Ubuntu 14.15-0ubuntu0.22.04.1)\n';
     if (q.includes('pg_roles')) return '?column?\n';
     if (q.includes('FROM pg_class')) return 'nspname,relname,n,size\npublic,customers,1204,212992\npublic,orders,8811,1540096\n';
-    if (q.includes('information_schema.columns')) return 'n,t,i,d\nid,bigint,NO,nextval(\'customers_id_seq\'::regclass)\nname,text,NO,NULL\ncity,text,YES,NULL\n';
+    if (q.includes('FROM pg_attribute')) return 'n,t,r,d,pk,a\nid,bigint,t,nextval(\'customers_id_seq\'::regclass),t,auto\nname,text,t,,f,\ncity,text,f,,f,\n';
+    if (q.includes('information_schema.columns')) return 's,t,c\npublic,customers,id\npublic,customers,name\npublic,customers,city\npublic,orders,id\npublic,orders,status\npublic,orders,created_at\n';
+    if (q.startsWith('SELECT to_json')) return 'j\n"[""1"",""Ada, Ltd"",""Dhaka""]"\n"[""2"",""Example Traders"",null]"\n';
+    if (q.startsWith('WITH x AS')) return 'n\n1\n';
     if (/^\s*select/i.test(q)) return 'id,name,city\n1,"Ada, Ltd",Dhaka\n2,Example Traders,Sylhet\n';
     return '';
   }
   if (cmd === 'pg_dump') { writeFileSync(o.stdoutFd, 'demo backup'); return ''; }
   if (cmd === 'journalctl') return '2027-01-01T10:00:01 node[812]: Listening on port 4000\n2027-01-01T10:00:09 node[812]: GET /api/health 200\n';
   if (cmd === 'ss') return ['0.0.0.0:22 sshd', '0.0.0.0:80 nginx', '0.0.0.0:443 nginx', '127.0.0.1:5432 postgres', '*:5000 node', '*:8787 node'].map((x) => { const [addr, p] = x.split(' '); return `LISTEN 0 511 ${addr} *:* users:(("${p}",pid=1,fd=3))`; }).join('\n');
-  if (cmd === 'ufw') return 'Status: active\n';
+  if (cmd === 'ufw') { if (args[0] === 'allow') fake.rules.add(args[1]); if (args[0] === 'delete') fake.rules.delete(args[2]); return `Status: active\n\n${[...fake.rules].map((r) => `${r}                     ALLOW       Anywhere\n${r} (v6)                ALLOW       Anywhere (v6)\n`).join('')}`; }
+  if (cmd === 'systemd-detect-virt') return 'kvm\n';
+  if (cmd === 'nginx' && args[0] === '-v') return 'nginx version: nginx/1.18.0 (Ubuntu)\n';
   if (cmd === 'pm2' && args[0] === 'jlist') return JSON.stringify([{ pm_id: 0, name: 'older-api', monit: { memory: 88080384 }, pm2_env: { status: 'online', restart_time: 2, pm_cwd: '/var/www/older/backend' } }]);
   return '';
 }

@@ -3,12 +3,13 @@
 A small control panel for your own VPS. Install it once, then add projects from the browser instead of typing the same setup commands for each one.
 
 - **Projects from GitHub.** Public or private. One repository can hold several services, such as an API and a website.
+- **Node.js, Python and plain websites.** Next.js, Express, Vite, Django, Flask, FastAPI, Streamlit, bots and workers.
 - **Update on push.** Each push to your branch is downloaded, built and started. If a build fails, the old version keeps running. You can go back to an earlier version.
 - **Always on.** Apps restart after a crash and start again after a reboot (systemd does the job PM2 does).
 - **Environment variables** for each service, edited in the browser.
 - **Domains and HTTPS.** Nginx sites and free Let's Encrypt certificates that renew themselves.
-- **Databases.** PostgreSQL and MySQL: create databases and tables, look at rows, run SQL, back up every night, restore.
-- **Logs and commands.** Live logs, and one-time commands that can ask you questions.
+- **Databases.** PostgreSQL and MySQL: create databases and tables, add and change rows and columns, run SQL, back up on a schedule, restore, or upload a backup file.
+- **Terminal, logs and firewall.** A root terminal in the browser, live logs, and ports you can open or close.
 
 Works on Ubuntu 22.04 and 24.04. Debian 12 should work too but is not tested.
 
@@ -66,21 +67,37 @@ pkill -f openssh-server.postinst; pkill -f 'ucf --three-way'; timeout 120 bash -
 
 ## Put a project online
 
-1. **Settings → GitHub:** connect a token (optional). Deckhand then adds keys and webhooks for you.
+1. **Settings → GitHub:** connect a token (optional). Deckhand then adds deploy keys and webhooks by itself.
 2. **Databases:** install PostgreSQL or MySQL if needed, and create a database.
 3. **Projects → Add a project:** choose the repository and branch.
-4. **Choose what to run:** Deckhand looks through the folders and works out how to build and start each one. Tick the ones you want.
+4. **Choose what to run:** Deckhand looks through the folders and works out how to build and start each one. Tick the ones you want, or choose **Set it up myself**.
 5. **Environment:** paste your `.env`. "Insert database login" adds the database settings.
 6. **Deploy now.**
-7. **Domain:** add an A record for the domain that points to the server, then enter the domain and press **Apply**.
+7. **Domain:** add an A record for the domain that points to the server, then enter the domain and press **Apply**. A service can have several domains.
 
-Your app must listen on the `PORT` environment variable, for example `app.listen(process.env.PORT)`.
+Your app must listen on the `PORT` environment variable, for example `app.listen(process.env.PORT)`. A bot or background worker has no web address: tick that in its setup.
 
-New code on the branch goes live by itself. Deckhand looks at GitHub every 2 minutes; with the webhook connected (project → **Options**) it starts within seconds.
+New code on the branch goes live by itself. Deckhand looks at GitHub every 30 seconds. With a token connected it also adds a webhook, and a deploy then starts within seconds of a push.
 
 Ubuntu's own PostgreSQL can be too old for newer apps. If so, **Databases** offers an upgrade that keeps your data.
 
 If a deploy fails, the reason is shown under **Deploys**, and **Log** has every detail.
+
+## Python
+
+Deckhand recognises a folder with `requirements.txt`, `pyproject.toml`, `Pipfile` or `manage.py`. It installs the libraries in a private `.venv` and suggests a start command:
+
+| Project | Start command |
+|---|---|
+| Django | `gunicorn YOUR_SITE.wsgi --bind 127.0.0.1:$PORT --workers 2` |
+| Flask | `gunicorn app:app --bind 127.0.0.1:$PORT --workers 2` |
+| FastAPI | `uvicorn main:app --host 127.0.0.1 --port $PORT` |
+| Bot or script | `python bot.py` |
+
+- `gunicorn` and `uvicorn` are added if your list of libraries does not have them.
+- Django also runs `migrate` on each deploy, and `collectstatic` if `STATIC_ROOT` is set. Put your domain in `ALLOWED_HOSTS`. Django does not serve its static files itself in production; the `whitenoise` library does that.
+- Projects use the server's own Python (3.10 on Ubuntu 22.04, 3.12 on 24.04). If you need another version, use `uv` and commit `uv.lock`.
+- The first Python deploy takes longer, because it installs the Python tools on the server.
 
 ## Terminal
 
@@ -88,7 +105,7 @@ Press **Terminal** at the top, or Ctrl + `, for a root shell on the server. It k
 
 ## Backups
 
-Each database has its own schedule under **Backups**: how often, at what time and how many to keep. You can download, restore or delete backups there, one or many at once. They hold the database only, not files your app saves on the server.
+Each database has its own schedule under **Backups**: how often, at what time and how many to keep. You can download, restore or delete backups there, one or many at once, and upload a backup file from your computer. PostgreSQL backups end in `.dump`, its own compressed format. They hold the database only, not files your app saves on the server.
 
 ## Move an app you set up by hand
 
@@ -115,7 +132,7 @@ To use another port: `DECKHAND_PORT=9443 bash /opt/deckhand/install.sh`
 
 ## Update the panel
 
-After you push new panel code to GitHub, open **Settings → Panel updates** and press **Check for updates**. It lists what is new, and **Update the panel** installs it. If the new version does not start, the previous one is put back. Projects and databases keep running. `deckhand update` does the same from the server.
+After you push new panel code to GitHub, open **Settings → Panel version** and press **Check for updates**. The panel also looks by itself and shows a badge when there is something new. It lists what is new, and **Update the panel** installs it. If the new version does not start, the previous one is put back. Projects and databases keep running. `deckhand update` does the same from the server.
 
 Do not edit files in `/opt/deckhand` on the server: change them on your computer and push.
 

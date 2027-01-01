@@ -81,6 +81,16 @@ has "$(curl -sI -H 'Host: api.shop.test' http://127.0.0.1/)" 'https://api.shop.t
 has "$(curl -s -H 'Host: shop.test' http://127.0.0.1/some/page)" 'front v1' "website with single-page addresses"
 has "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: shop.test' http://127.0.0.1/.env)" 403 "hidden files are blocked"
 
+step "Python"
+mkdir -p "$W/py"; echo 'flask' > "$W/py/requirements.txt"
+printf 'import os\nfrom flask import Flask\napp = Flask(__name__)\n@app.get("/")\ndef home():\n    return "py " + os.environ["GREETING"]\n' > "$W/py/app.py"
+g add -A; g commit -qm "python"; g push -q /srv/e2e/app.git main; chmod -R a+rX /srv/e2e
+SCAN=$(api POST /projects/shop/scan); has "$SCAN" 'gunicorn app:app' "Flask recognised"
+api POST /projects/shop/services "$(jq -c '.found[] | select(.dir=="py")' <<<"$SCAN")" >/dev/null
+api PUT /projects/shop/services/py/env '{"env":"GREETING=hello"}' >/dev/null
+job "$(api POST /projects/shop/deploy)"
+has "$(curl -s "127.0.0.1:$(api GET /projects/shop | jq '.services[] | select(.id=="py") | .port')")" 'py hello' "Flask answers through gunicorn"
+
 step "Push to deploy"
 SECRET=$(api GET /projects/shop/hook | jq -r .secret)
 push() {
@@ -110,11 +120,15 @@ systemctl kill -s KILL deckhand-app-shop.backend; sleep 6; has "$(curl -s "127.0
 has "$(timeout 3 curl -skN -b "$JAR" "$B/api/projects/shop/services/backend/logs" || true)" 'event: log' "live logs"
 
 step "Terminal"
-T=$(api POST /terminals '{"cols":90,"rows":20,"project":"shop","service":"backend"}' | jq -r .id)
-sleep 2; api POST "/terminals/$T/input" '{"data":"read -p name: n && echo hello-$n-$(id -un)\r"}' >/dev/null
-sleep 1; api POST "/terminals/$T/input" '{"data":"Ada\r"}' >/dev/null; sleep 1
-has "$(curl -skN -m 3 -b "$JAR" "$B/api/terminals/$T/stream" || true)" 'hello-Ada-dh-shop' "typed in the project's terminal"
-api DELETE "/terminals/$T" >/dev/null
+cat > /tmp/e2e-term.mjs <<'JS'
+const [base, cookie] = process.argv.slice(2);
+const ws = new WebSocket(`${base.replace('http', 'ws')}/api/terminal?cols=90&rows=20&project=shop&service=backend`, { headers: { cookie, origin: base } });
+const type = (d, ms) => setTimeout(() => ws.send(JSON.stringify({ t: 'in', d })), ms);
+ws.onmessage = (e) => process.stdout.write(JSON.parse(e.data).d ?? '');
+ws.onopen = () => { type('read -p name: n && echo hello-$n-$(id -un)\r', 2000); type('Ada\r', 3000); type('exit\r', 4000); };
+setTimeout(() => process.exit(), 6000);
+JS
+has "$(NODE_TLS_REJECT_UNAUTHORIZED=0 node /tmp/e2e-term.mjs "$B" "deckhand=$(awk '$6=="deckhand"{print $7}' "$JAR")" 2>/dev/null)" 'hello-Ada-dh-shop' "typed in the project's terminal"
 
 databases() { # engine
   step "Databases: $1"
@@ -125,6 +139,13 @@ databases() { # engine
   api POST "$d/tables" "{\"name\":\"items\",\"columns\":[{\"name\":\"id\",\"type\":\"$2\",\"primary\":true},{\"name\":\"label\",\"type\":\"text\",\"required\":true}]}" >/dev/null
   q "INSERT INTO items (label) VALUES ('a, \"b\"'), ('c')" >/dev/null
   has "$(api POST "$d/rows" '{"schema":"'"$3"'","table":"items","page":0}' | jq -c .rows)" '["1","a, \"b\""]' "rows read back"
+  local t='"schema":"'"$3"'","table":"items"'
+  api POST "$d/column-add" "{$t,\"name\":\"note\",\"type\":\"varchar(50)\",\"default\":\"'new'\"}" >/dev/null
+  api POST "$d/column-change" "{$t,\"column\":\"note\",\"name\":\"remark\",\"type\":\"varchar(80)\",\"default\":\"'old'\",\"required\":true}" >/dev/null
+  api POST "$d/row-add" "{$t,\"values\":{\"label\":\"it's \\\\ ok\"}}" >/dev/null
+  api POST "$d/row-change" "{$t,\"rowId\":{\"id\":\"2\"},\"values\":{\"label\":\"changed\"}}" >/dev/null
+  has "$(api POST "$d/rows" "{$t,\"page\":0}" | jq -c .rows)" '["2","changed","new"],["3","it'"'"'s \\ ok","old"]' "rows and columns changed"
+  api POST "$d/row-delete" "{$t,\"rowId\":{\"id\":\"3\"}}" >/dev/null
   URL=$(api GET "$d" | jq -r .credentials.url)
   job "$(api POST "$d/backup")"
   q "DELETE FROM items" >/dev/null

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, writeFileSync, rmSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { gzipSync } from 'node:zlib';
 import { join, resolve } from 'node:path';
 
 const dir = mkdtempSync(join(tmpdir(), 'deckhand-'));
@@ -19,6 +20,7 @@ const u = await import('../lib/util.js');
 const { render } = await import('../lib/nginx.js');
 const { suggest } = await import('../lib/deploy.js');
 const { createTableSql, lastDue, nextDue, replaceLogin } = await import('../lib/db.js');
+const { suggestPython, pythonInstall } = await import('../lib/python.js');
 const { explain } = await import('../lib/explain.js');
 const { checkForPushes } = await import('../lib/deploy.js');
 const { setPassword } = await import('../lib/auth.js');
@@ -78,6 +80,21 @@ test('service suggestions', () => {
   assert.equal(suggest('docs', ['README.md'], null), null);
 });
 
+test('Python projects', async () => {
+  const look = (files) => suggestPython(Object.keys(files), async (f) => files[f]);
+  const django = await look({ 'manage.py': "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'shop.settings')", 'requirements.txt': 'Django==5', 'shop/wsgi.py': 'x', 'shop/settings.py': "STATIC_ROOT = BASE / 'static'" });
+  assert.deepEqual([django.start, django.build, django.release], ['gunicorn shop.wsgi --bind 127.0.0.1:$PORT --workers 2', 'python manage.py collectstatic --noinput', 'python manage.py migrate --noinput']);
+  assert.equal((await look({ 'requirements.txt': 'fastapi\n', 'app/main.py': 'from fastapi import FastAPI\napi: FastAPI = FastAPI(title="x")\n' })).start, 'uvicorn app.main:api --host 127.0.0.1 --port $PORT');
+  assert.equal((await look({ 'requirements.txt': 'flask', 'app.py': 'import flask\napp = flask.Flask(__name__)' })).start, 'gunicorn app:app --bind 127.0.0.1:$PORT --workers 2');
+  assert.equal((await look({ 'requirements.txt': 'flask', 'app/__init__.py': 'def create_app():\n  pass' })).start, 'gunicorn "app:create_app()" --bind 127.0.0.1:$PORT --workers 2');
+  const bot = await look({ 'requirements.txt': 'python-telegram-bot==21\n', 'bot.py': 'import telegram' });
+  assert.deepEqual([bot.start, bot.worker], ['python bot.py', true]);
+  assert.equal(suggest('', ['manage.py', 'package.json'], { scripts: { build: 'x', start: 'y' } }, django).label, 'Django app');
+  assert.match(pythonInstall((f) => f === 'requirements.txt', 'gunicorn a:b'), /pip install -r requirements\.txt && .*pip install gunicorn/);
+  assert.match(pythonInstall((f) => f === 'uv.lock' || f === 'pyproject.toml', 'uvicorn a:b'), /uv sync --frozen --no-dev .*uv pip install uvicorn/);
+  assert.match(explain("ModuleNotFoundError: No module named 'dotenv'"), /"dotenv" is not installed/);
+});
+
 test('create table SQL', () => {
   assert.equal(createTableSql('postgres', { name: 't', columns: [{ name: 'id', type: 'bigserial', primary: true }, { name: 'n', type: 'text', required: true }] }),
     'CREATE TABLE "t" (\n  "id" bigserial NOT NULL,\n  "n" text NOT NULL,\n  PRIMARY KEY ("id")\n);');
@@ -101,7 +118,7 @@ test('a project with an API and a website, from creation to push deploy', async 
   assert.equal(made.status, 200, made.data.error);
   const P = '/projects/my-shop';
   const found = (await call('POST', `${P}/scan`)).data.found;
-  assert.deepEqual(found.map((f) => [f.dir, f.type]), [['backend', 'app'], ['frontend', 'static'], ['web', 'static']]);
+  assert.deepEqual(found.map((f) => [f.dir, f.type]), [['backend', 'app'], ['frontend', 'static'], ['stats', 'app'], ['web', 'static']]);
   for (const f of found.slice(0, 2)) assert.equal((await call('POST', `${P}/services`, f)).status, 200);
   assert.equal((await call('PUT', `${P}/services/backend/env`, { env: 'PORT=1\r\nSECRET=a$b\r\n' })).data.count, 2);
 
@@ -170,21 +187,87 @@ test('an old PostgreSQL can be upgraded', async () => {
 });
 
 test('terminals', async () => {
-  assert.equal((await fetch(`${BASE}/api/terminals`)).status, 401);
-  const t = (await call('POST', '/terminals', { cols: 90, rows: 20 })).data;
-  const res = await fetch(`${BASE}/api/terminals/${t.id}/stream`, { headers: { cookie } });
-  const reader = res.body.getReader(); let seen = '';
-  const until = async (text) => { while (!seen.includes(text)) { const { value, done } = await reader.read(); if (done) break; seen += Buffer.from(value).toString(); } assert.ok(seen.includes(text), seen); };
-  await call('POST', `/terminals/${t.id}/input`, { data: 'uptime\r' });
-  await until('ran: uptime');
-  assert.ok(!seen.includes('7777'), 'the device name is not shown');
-  await call('POST', `/terminals/${t.id}/size`, { cols: 120, rows: 30 });
-  assert.deepEqual(calls.findLast((c) => c.cmd === 'stty').args, ['-F', '/dev/pts/7', 'cols', '120', 'rows', '30']);
-  const own = (await call('POST', '/terminals', { project: 'my-shop', service: 'backend' })).data;
+  const socket = (query, headers = { cookie, origin: BASE }) => {
+    const ws = new WebSocket(`${BASE.replace('http', 'ws')}/api/terminal?${query}`, { headers }), got = [];
+    ws.onmessage = (e) => got.push(JSON.parse(e.data));
+    const until = async (ok) => { for (let i = 0; i < 100; i++) { if (ok(got)) return; await u.sleep(20); } assert.fail(JSON.stringify(got)); };
+    return { ws, got, until, text: () => got.map((m) => m.d ?? '').join(''), opened: new Promise((y) => { ws.onopen = () => y(true); ws.onerror = () => y(false); }) };
+  };
+  assert.equal(await socket('', { origin: BASE }).opened, false, 'needs a session');
+  assert.equal(await socket('', { cookie, origin: 'https://evil.example' }).opened, false, 'other sites are refused');
+  assert.equal(await socket('', { cookie }).opened, false, 'an origin is required');
+  const a = socket('cols=90&rows=20');
+  await a.until((g) => g.some((m) => m.t === 'replay'));
+  const { id } = a.got[0];
+  a.ws.send(JSON.stringify({ t: 'in', d: 'uptime\r' }));
+  await a.until(() => a.text().includes('ran: uptime'));
+  const long = 'ব'.repeat(30_000);
+  a.ws.send(JSON.stringify({ t: 'in', d: `${long}\r` }));
+  await a.until(() => a.text().includes(`ran: ${long}`));
+  assert.ok(!a.text().includes('7777'), 'the device name is not shown');
+  a.ws.send(JSON.stringify({ t: 'size', cols: 120, rows: 30 }));
+  await a.until(() => calls.some((c) => c.cmd === 'stty' && c.args.join(' ') === '-F /dev/pts/7 cols 120 rows 30'));
+  const again = socket(`id=${id}`);
+  await again.until(() => again.text().includes('ran: uptime'));
+  const own = socket('project=my-shop&service=backend');
+  await own.until((g) => g.length > 1);
   assert.equal(calls.findLast((c) => c.cmd === 'script').user, 'dh-my-shop');
-  await call('DELETE', `/terminals/${t.id}`); await call('DELETE', `/terminals/${own.id}`);
-  await until('event: end');
+  const none = socket('id=nope'); await none.until((g) => g[0]?.gone);
+  for (const t of (await call('GET', '/terminals')).data) await call('DELETE', `/terminals/${t.id}`);
+  await a.until((g) => g.at(-1).t === 'end');
   assert.deepEqual((await call('GET', '/terminals')).data, []);
+});
+
+test('files are compressed and not sent twice', async () => {
+  const r = await fetch(`${BASE}/vendor/xterm.js`), etag = r.headers.get('etag');
+  assert.equal(r.headers.get('content-encoding'), 'gzip'); await r.arrayBuffer();
+  assert.equal((await fetch(`${BASE}/vendor/xterm.js`, { headers: { 'if-none-match': `W/${etag}` } })).status, 304);
+  assert.equal((await fetch(`${BASE}/brand-icon`)).headers.get('content-type'), 'image/svg+xml');
+});
+
+test('firewall ports', async () => {
+  const s = (await call('GET', '/server')).data, port = (n) => s.ports.find((p) => p.port === n);
+  assert.deepEqual([port(22).fixed, port(22).allowed, port(5000).allowed, s.openUnused], [true, true, false, [3000]]);
+  assert.equal((await call('POST', '/server/port', { port: 22, open: false })).status, 400);
+  assert.equal((await call('POST', '/server/port', { port: '5;x', open: true })).status, 400);
+  assert.equal((await call('POST', '/server/port', { port: 5000, open: true })).status, 200);
+  assert.equal((await call('GET', '/server')).data.ports.find((p) => p.port === 5000).allowed, true);
+  assert.equal((await call('POST', '/server/port', { port: 5000, open: false })).status, 200);
+});
+
+test('rows, columns and uploaded backups', async () => {
+  const D = '/databases/postgres/legacy', at = { schema: 'public', table: 'customers' }, last = () => calls.findLast((c) => c.cmd === 'psql');
+  const t = (await call('POST', `${D}/rows`, { ...at, find: { column: 'name', text: "50%_o'x" } })).data;
+  assert.deepEqual([t.rows[1], t.rowIds[1], t.editable], [['2', 'Example Traders', null], { id: '2' }, true]);
+  assert.match(last().input, /WHERE "name"::text ILIKE .*50\\%\\_o''x%' ORDER BY "id"/);
+  await call('POST', `${D}/row-change`, { ...at, rowId: { id: "1' OR 1=1" }, values: { name: "O'x", city: null } });
+  assert.match(last().input, /SET "name" = 'O''x', "city" = NULL WHERE "id" = '1'' OR 1=1' RETURNING 1/);
+  assert.equal(last().env.PGOPTIONS, '-c role=olduser');
+  assert.equal((await call('POST', `${D}/row-add`, { ...at, values: { nope: '1' } })).status, 400);
+  assert.equal((await call('POST', `${D}/column-add`, { ...at, name: 'x', type: 'text; DROP TABLE a' })).status, 400);
+  assert.equal((await call('POST', `${D}/column-add`, { ...at, name: 'phone', type: 'text', default: "'new'", required: true })).status, 200);
+  assert.match(last().input, /ADD COLUMN "phone" text DEFAULT 'new' NOT NULL;/);
+  assert.equal((await call('POST', `${D}/column-delete`, { ...at, column: 'city', confirm: 'confirm' })).status, 400);
+  assert.equal((await call('GET', `${D}/schema`)).data[1].columns[1], 'status');
+
+  const up = async (body, name, headers = { 'x-deckhand': '1' }) => { const r = await fetch(`${BASE}/api${D}/upload?name=${name}`, { method: 'PUT', headers: { cookie, ...headers }, body }); return { status: r.status, data: await r.json() }; };
+  assert.equal((await up('x', 'a.sql', {})).status, 403);
+  assert.equal((await up('\\connect other\n', 'a.sql')).status, 400);
+  assert.equal((await up(Buffer.from([1, 0, 2]), 'a.dump')).status, 400);
+  const zipped = await up(gzipSync('CREATE TABLE a (id int);\n'), 'a.sql.gz');
+  assert.match(zipped.data.file, /-upload\.sql$/);
+  const dump = await up(`PGDMP${'x'.repeat(3 << 20)}`, 'a.dump');
+  assert.equal((await call('GET', D)).data.backups.find((b) => b.file === dump.data.file).size, (3 << 20) + 5, 'larger than normal requests may be');
+  assert.equal((await jobEnd((await call('POST', `${D}/restore`, { file: dump.data.file })).data.id)).status, 'success');
+  assert.ok(calls.findLast((c) => c.cmd === 'pg_restore').args.includes('--role=olduser'));
+});
+
+test('old deploys can be cleared', async () => {
+  const before = (await call('GET', '/projects/my-shop')).data.deployments;
+  const r = (await call('POST', '/projects/my-shop/deployments/clear')).data, after = (await call('GET', '/projects/my-shop')).data.deployments;
+  assert.equal(after.length, before.length - r.deleted);
+  assert.equal(after[0].id, before[0].id);
+  assert.ok(after.some((d) => d.status === 'success'));
 });
 
 test('backup times', () => {

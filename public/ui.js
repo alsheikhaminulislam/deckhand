@@ -25,7 +25,18 @@ export const facts = (list) => h('dl', { class: 'facts' }, list.filter(Boolean).
   if (bar) bar.style.width = `${Math.min(100, Math.max(1, used * 100))}%`;
   return h('div', {}, h('dt', {}, label), h('dd', {}, value), bar && h('div', { class: 'bar' }, bar));
 }));
-export const grid = (columns, rows) => h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, columns.map((c) => h('th', {}, c)))), h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', { class: 'cell', title: c }, c)))))));
+/** A search box that hides the rows that do not contain what is typed. `rows` are [element, text] pairs. */
+export function finder(label, rows) {
+  const none = h('p', { class: 'mute', hidden: true }, 'Nothing matches.');
+  const box = h('input', { type: 'search', placeholder: label, 'aria-label': label, oninput: () => {
+    const q = box.value.trim().toLowerCase(); let n = 0;
+    for (const [el, text] of rows) { el.hidden = !text.toLowerCase().includes(q); n += !el.hidden; }
+    none.hidden = n > 0;
+  } });
+  box.classList.add('find');
+  return { box, none };
+}
+export const grid = (columns, rows) => h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, columns.map((c) => h('th', {}, c)))), h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => (c instanceof Node ? h('td', {}, c) : h('td', { class: 'cell', title: c }, c))))))));
 const STATES = { running: 'ok', live: 'ok', success: 'ok', crashing: 'bad', failed: 'bad', stopped: 'mute', 'not deployed': 'mute', busy: 'warn busy' };
 export const badge = (s, text = s) => h('span', { class: `state ${STATES[s] ?? 'warn'}` }, text);
 
@@ -90,11 +101,17 @@ export function dialog(title, ...kids) {
 
 /** Asks the person to type a name before something is deleted. */
 export function confirmTyped(title, text, name, label, action) {
-  const d = dialog(title, h('p', {}, text),
-    form(field(`Type ${name} to confirm`, 'confirm', { required: true }), label, async ({ confirm }) => {
-      if (confirm !== name) throw new Error('That does not match.');
-      await action(confirm); d.close();
-    }), h('p', {}, btn('Cancel', () => d.close())));
+  const box = h('input', { name: 'confirm', autocomplete: 'off', spellcheck: 'false', class: 'mono', 'aria-label': `Type ${name}` });
+  const tell = h('span', { class: 'hint', role: 'status' });
+  const f = form(h('label', { class: 'f' }, h('span', {}, 'To go on, type this name in the box:'), h('mark', { class: 'name' }, name), box, tell), label, async ({ confirm }) => {
+    if (confirm.trim() !== name) throw new Error(`Type exactly: ${name}`);
+    await action(name); d.close();
+  });
+  const go = f.querySelector('.btn.main'); go.classList.replace('main', 'danger');
+  const look = () => { const v = box.value.trim(), ok = v === name; go.disabled = !ok; tell.textContent = ok ? 'It matches.' : v && !name.startsWith(v) ? `This is different from ${name}` : ''; tell.className = `hint ${ok ? 'ok' : 'bad'}`; };
+  box.addEventListener('input', look); look();
+  const d = dialog(title, h('p', {}, text), f, h('p', {}), btn('Cancel', () => d.close()));
+  box.focus();
 }
 export function confirmClick(title, text, label, action) {
   const d = dialog(title, h('p', {}, text), h('div', { class: 'row' }, btn(label, async () => { await action(); d.close(); }, 'main'), btn('Cancel', () => d.close())));
@@ -160,6 +177,7 @@ export function ago(t) {
 /** Draws the current page again. */
 export const render = () => dispatchEvent(new Event('rerender'));
 export const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
+export const copyText = async (text) => { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Select the text and copy it by hand.'); } };
 export const head = (title, sub, actions, crumbs) => h('header', { class: 'top' }, h('div', {},
   crumbs && h('div', { class: 'crumb' }, crumbs.flatMap(([t, href], i) => [i ? ' / ' : '', h('a', { href }, t)])),
   h('h1', {}, title), sub && h('div', { class: 'sub' }, sub)), h('div', { class: 'row' }, actions));
