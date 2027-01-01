@@ -1,22 +1,64 @@
 // Projects and their services.
-import { h, api, enc, go, render, head, tabs, section, panel, badge, icon, toast, btn, field, check, form, dialog, confirmTyped, confirmClick, copyable, copyText, stream, jobDialog, clean, bytes, ago } from './ui.js';
+import { h, api, enc, go, render, head, tabs, section, panel, badge, icon, toast, btn, field, check, form, dialog, confirmTyped, confirmClick, copyable, copyText, stream, jobDialog, clean, bytes, ago, ticks, svg } from './ui.js';
 import { openTerminal } from './terminal.js';
 
+const DAY = 86400_000;
+/** What the deploys of the last weeks looked like: one column a day, one dot a deploy. */
+function activity(list) {
+  const days = innerWidth < 780 ? 14 : 30, today = new Date().setHours(0, 0, 0, 0), first = new Date(today); first.setDate(first.getDate() - days + 1);
+  const recent = list.flatMap((p) => p.deployments).filter((d) => d.startedAt >= first), done = recent.filter((d) => d.endedAt);
+  if (!recent.length) return null;
+  const used = list.filter((p) => p.deployments.some((d) => d.startedAt >= first)).length;
+  const cols = Array.from({ length: days }, (_, i) => { const t = new Date(first); t.setDate(t.getDate() + i); return { t, good: 0, bad: 0 }; });
+  for (const d of recent) { const c = cols[Math.round((new Date(d.startedAt).setHours(0, 0, 0, 0) - first) / DAY)]; if (c) c[d.status === 'failed' ? 'bad' : 'good']++; }
+  const rows = 9, per = Math.max(1, Math.ceil(Math.max(...cols.map((c) => c.good + c.bad)) / rows)), step = 20, W = days * step, H = rows * 16 + 46, x = (i) => i * step + step / 2, y = (n) => H - 28 - n * 16;
+  const name = (t) => t.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }), worked = done.filter((d) => d.status === 'success').length;
+  const times = done.map((d) => d.endedAt - d.startedAt).sort((a, b) => a - b), middle = times[times.length >> 1] / 1000;
+  const cut = list.some((p) => p.deployments.length >= 25 && p.deployments.at(-1).startedAt >= first);
+  const line = (k, v) => h('div', { class: 'line' }, h('span', { class: 'mute' }, k), h('code', {}, v));
+  const plot = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${recent.length} deploys in the last ${days} days, ${done.length - worked} failed` },
+    cols.map((c, i) => { const bad = Math.ceil(c.bad / per), good = Math.min(rows - bad, Math.ceil(c.good / per));
+      return svg('g', {}, svg('title', {}, `${name(c.t)}: ${c.good + c.bad} deploys${c.bad ? `, ${c.bad} failed` : ''}`), Array.from({ length: rows }, (_, n) => svg('circle', { cx: x(i), cy: y(n), r: n < good + bad ? 5.5 : 1.2, class: n < good ? 'ok' : n < good + bad ? 'bad' : 'none' })),
+        (days - 1 - i) % 7 === 0 && i < days - 1 ? svg('text', { x: x(i), y: H - 6, 'text-anchor': 'middle' }, name(c.t)) : ''); }),
+    svg('rect', { x: W - 46, y: 0, width: 46, height: 17, rx: 8.5 }), svg('text', { x: W - 23, y: 12, 'text-anchor': 'middle', class: 'tag' }, 'TODAY'), svg('path', { d: `M${W - 1} 10V${H - 20}`, class: 'now' }));
+  return section(null, h('div', { class: 'row', style: 'margin-bottom:16px' }, h('h2', { style: 'margin:0' }, `Deploys, last ${days} days`), h('div', { class: 'legend cap' }, h('span', {}, 'Worked'), h('span', { class: 'no' }, 'Failed'))),
+    h('div', { class: 'activity' }, h('div', {}, h('p', { class: 'big' }, String(recent.length)), h('p', { class: 'small mute' }, cut ? 'Or more: only the newest 25 of each project are kept.' : `deploy${recent.length > 1 ? 's' : ''} in ${used} project${used > 1 ? 's' : ''}`),
+      done.length > 0 && [line('Worked', `${Math.round((worked / done.length) * 100)}%`), line('Usual time', middle >= 90 ? `${(middle / 60).toFixed(1)} min` : `${Math.round(middle)} s`)], line('Last one', ago(Math.max(...recent.map((d) => d.startedAt))))),
+    h('div', { class: 'plot' }, plot, per > 1 && h('p', { class: 'small mute' }, `One dot is up to ${per} deploys.`))));
+}
+
+/** Everything that waits for a person, most urgent first. */
+function needsYou(list, updates) {
+  const all = [];
+  for (const p of list) {
+    const last = p.deployments[0], crash = p.services.filter((s) => s.status.state === 'crashing' || s.status.state === 'failed');
+    for (const s of crash) all.push([0, 'Crashed', `${s.name} in ${p.name} does not stay up`, 'See its last log lines', `#/p/${p.id}/s/${s.id}/logs`]);
+    if (last?.status === 'failed') all.push([1, 'Failed', `The last deploy of ${p.name} failed`, last.error?.split('\n')[0].slice(0, 120) || 'See what went wrong', `#/p/${p.id}/deploys`, last.startedAt]);
+    else if (!p.services.length) all.push([2, 'Set up', `Choose what to run in ${p.name}`, 'Tick the folders you want online', `#/p/${p.id}`]);
+    else if (!p.deployments.length) all.push([2, 'Ready', `Deploy ${p.name} for the first time`, 'It is set up but not online yet', `#/p/${p.id}`]);
+  }
+  if (updates) all.push([3, 'Update', 'A new version of Deckhand is ready', 'Your projects keep running while it installs', '#/settings']);
+  return all.sort((a, b) => a[0] - b[0]);
+}
+
 export async function projects() {
-  const list = await api('GET', '/projects');
+  const [list, session] = await Promise.all([api('GET', '/projects'), api('GET', '/session').catch(() => null)]);
   const add = h('a', { class: 'btn main', href: '#/new' }, icon('plus'), 'Add a project');
   if (!list.length) {
     return [head('Projects'), h('div', { class: 'empty' }, h('h2', {}, 'Put your first project online'),
       h('p', {}, 'Choose a GitHub repository and tick the folders you want to run. Deckhand keeps them running after crashes and reboots, and updates them each time you push.'), add)];
   }
-  return [head('Projects', null, add),
-    h('div', { class: 'list' }, list.map((p) => {
+  const needs = needsYou(list, session?.updates), up = list.flatMap((p) => p.services).filter((s) => ['running', 'live'].includes(s.status.state)).length;
+  const rows = section('All projects', h('div', { class: 'list' }, list.map((p) => {
       const bad = p.services.find((x) => ['crashing', 'failed'].includes(x.status.state));
       const state = p.busy ? ['busy', 'deploying'] : bad ? [bad.status.state] : p.services.length && p.services.every((x) => ['running', 'live'].includes(x.status.state)) ? ['running'] : p.services.some((x) => x.deployed) ? ['stopped', 'partly stopped'] : ['not deployed'];
       const domain = p.services.flatMap((x) => x.domains)[0], last = p.deployments[0];
-      return h('a', { class: 'item', href: `#/p/${p.id}` }, h('div', {}, h('strong', {}, p.name), h('div', { class: 'small mute' }, `${p.repo.github ?? p.repo.url}, ${p.branch}`)),
+      return h('a', { class: 'item proj', href: `#/p/${p.id}` }, h('div', {}, h('strong', {}, p.name), h('div', { class: 'small mute' }, `${p.repo.github ?? p.repo.url}, ${p.branch}`)), ticks(p.deployments),
         h('div', { class: 'small' }, domain ?? h('span', { class: 'mute' }, 'No domain yet'), last && h('div', { class: last.status === 'failed' ? 'bad' : 'mute' }, `${last.status === 'failed' ? 'Last deploy failed' : 'Last deploy'} ${ago(last.startedAt)}`)), badge(...state));
-    }))];
+    })));
+  return [head('Projects', `${list.length} project${list.length > 1 ? 's' : ''}, ${up} service${up === 1 ? '' : 's'} running`, add), activity(list),
+    needs.length ? h('div', { class: 'split' }, rows, section(null, h('h2', {}, 'Needs you', h('span', { class: 'count' }, String(needs.length))), h('div', { class: 'needs' }, needs.map(([, tag, title, why, href, at]) =>
+      h('a', { class: 'need', href }, h('div', { class: 'row' }, h('span', { class: 'tag' }, tag), at && h('span', { class: 'small mute' }, ago(at))), h('strong', {}, title), h('div', { class: 'small mute' }, why)))))) : rows];
 }
 
 export async function newProject() {

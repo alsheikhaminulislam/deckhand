@@ -157,4 +157,4 @@ Copy `/var/lib/deckhand` and `/var/backups/deckhand` to another computer now and
 
 ## Development
 
-`npm run demo` opens the panel on your own computer with a pretend server behind it. `npm test` runs the quick tests. `test/e2e.sh` installs and uses Deckhand for real; run it only on a throwaway Ubuntu machine. There are no npm dependencies to install; `public/vendor` holds copies of xterm.js and the Geist fonts with their licenses.
+`npm run demo` opens the panel on your own computer with a pretend server behind it. `npm test` runs the quick tests. `test/e2e.sh` installs and uses Deckhand for real; run it only on a throwaway Ubuntu machine. There are no npm dependencies to install; `public/vendor` holds copies of xterm.js and the Outfit and Geist Mono fonts with their licenses. `DESIGN.md` describes the look; follow it when you add a page.

@@ -6,7 +6,7 @@ let dock, tabsEl, screens, active, lib, big = false;
 const setHeight = (px) => { document.documentElement.style.setProperty('--dock', `${px}px`); };
 const wanted = () => (big ? innerHeight - 52 : Math.min(innerHeight - 120, Math.max(160, Number(localStorage.getItem('dock')) || 340)));
 
-const THEME = { background: '#0a0b0e', foreground: '#eceef2', cursor: '#74bcff', cursorAccent: '#0a0b0e', selectionBackground: '#2b4a6b', black: '#21252e', red: '#ff8b80', green: '#4fd08a', yellow: '#f0bc55', blue: '#74bcff', magenta: '#d3a4ff', cyan: '#62d6e0', white: '#d5d9e0', brightBlack: '#6f7888', brightRed: '#ffb0a8', brightGreen: '#86e6b1', brightYellow: '#ffd98c', brightBlue: '#a9d6ff', brightMagenta: '#e5caff', brightCyan: '#9cebf1', brightWhite: '#ffffff' };
+const THEME = { background: '#111214', foreground: '#f1f3f4', cursor: '#d4f54a', cursorAccent: '#111214', selectionBackground: '#4a5230', black: '#21252e', red: '#ff8b80', green: '#4fd08a', yellow: '#f0bc55', blue: '#74bcff', magenta: '#d3a4ff', cyan: '#62d6e0', white: '#d5d9e0', brightBlack: '#6f7888', brightRed: '#ffb0a8', brightGreen: '#86e6b1', brightYellow: '#ffd98c', brightBlue: '#a9d6ff', brightMagenta: '#e5caff', brightCyan: '#9cebf1', brightWhite: '#ffffff' };
 
 function build() {
   tabsEl = h('div', { class: 'row', role: 'tablist' }); tabsEl.style.cssText = 'flex-wrap:nowrap;gap:2px;align-items:stretch';

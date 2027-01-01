@@ -174,11 +174,23 @@ export function ago(t) {
   return 'just now';
 }
 
+/** The last 24 deploys as small ticks, newest on the right. */
+export function ticks(deploys) {
+  const d = deploys.slice(0, 24).reverse(), bad = d.filter((x) => x.status === 'failed').length;
+  const label = d.length ? `Last ${d.length} deploys: ${d.length - bad} without problems, ${bad} failed` : 'No deploys yet';
+  return h('span', { class: 'ticks', role: 'img', 'aria-label': label, title: label }, Array.from({ length: 24 }, (_, i) => d[i - 24 + d.length]).map((x) => h('i', { class: !x ? 'none' : x.status === 'failed' ? 'bad' : x.status === 'running' ? 'busy' : null })));
+}
+export function svg(tag, props, ...kids) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(props)) if (v != null) el.setAttribute(k, v);
+  el.append(...kids.flat(Infinity)); return el;
+}
+
 /** Draws the current page again. */
 export const render = () => dispatchEvent(new Event('rerender'));
 export const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 export const copyText = async (text) => { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Select the text and copy it by hand.'); } };
 export const head = (title, sub, actions, crumbs) => h('header', { class: 'top' }, h('div', {},
-  crumbs && h('div', { class: 'crumb' }, crumbs.flatMap(([t, href], i) => [i ? ' / ' : '', h('a', { href }, t)])),
+  h('div', { class: 'crumb' }, [['Deckhand', '#/'], ...(crumbs ?? [])].map(([t, href]) => [h('a', { href }, t), ' / ']), title),
   h('h1', {}, title), sub && h('div', { class: 'sub' }, sub)), h('div', { class: 'row' }, actions));
 export const tabs = (base, list, current) => h('div', { class: 'tabs' }, list.map(([id, label]) => h('a', { href: `${base}/${id}`, 'aria-current': id === current && 'page' }, label)));

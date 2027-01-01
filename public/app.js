@@ -23,7 +23,7 @@ const footer = () => h('footer', { class: 'maker' }, h('div', { class: 'who' }, 
 
 /** A small mark on Settings when a new panel version is waiting. */
 async function lookForNews() {
-  const s = await api('GET', '/session').catch(() => null), link = root.querySelector('nav.side a[href="#/settings"]');
+  const s = await api('GET', '/session').catch(() => null), link = root.querySelector('nav.main a[href="#/settings"]');
   link?.querySelector('.new')?.remove();
   if (s?.updates) link?.append(h('span', { class: 'new' }, 'Update'));
 }
@@ -34,13 +34,13 @@ function frame(section) {
     main = h('main', {});
     root.replaceChildren(h('div', { class: 'shell' },
       h('div', { class: 'topbar' }, h('a', { class: 'brand', href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), 'Deckhand'),
-        named(h('button', { type: 'button', class: 'btn sm', onclick: toggleTerminal }, icon('terminal'), h('span', { class: 'label' }, 'Terminal')), 'Open or hide the terminal (Ctrl+`)'),
+        h('nav', { class: 'main', 'aria-label': 'Main' }, NAV.map(([href, label, pic]) => h('a', { href }, icon(pic), label))),
+        h('div', { class: 'tools' }, named(h('button', { type: 'button', class: 'btn sm', onclick: toggleTerminal }, icon('terminal'), h('span', { class: 'label' }, 'Terminal')), 'Open or hide the terminal (Ctrl+`)'),
         named(btn([icon('theme')], switchTheme, 'ghost'), 'Light or dark'),
-        named(btn([icon('out')], async () => { await api('POST', '/logout'); showLogin(); }, 'ghost'), 'Sign out')),
-      h('nav', { class: 'side', 'aria-label': 'Main' }, NAV.map(([href, label, pic]) => h('a', { href }, icon(pic), label))), main));
+        named(btn([icon('out')], async () => { await api('POST', '/logout'); showLogin(); }, 'ghost'), 'Sign out'))), main));
     lookForNews(); setTimeout(warmUp, 300);
   }
-  root.querySelectorAll('nav.side a').forEach((a, i) => (NAV[i][3].includes(section) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  root.querySelectorAll('nav.main a').forEach((a, i) => (NAV[i][3].includes(section) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
 }
 
 const PAGES = { '': projects, new: newProject, p: project, db: (...a) => (a.length ? database(...a) : databases()), server: serverPage, settings };

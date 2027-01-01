@@ -372,7 +372,7 @@ async function webhook(req, res, id) {
 const STREAM = Symbol('response handled');
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', woff2: 'font/woff2' };
 const FILES = ['index.html', 'style.css', 'icon.svg', 'icons.svg', 'theme.js', 'app.js', 'ui.js', 'projects.js', 'databases.js', 'server.js', 'terminal.js', 'brand.js',
-  'vendor/xterm.js', 'vendor/xterm.css', 'vendor/addon-fit.js', 'vendor/geist.woff2', 'vendor/geist-mono.woff2'];
+  'vendor/xterm.js', 'vendor/xterm.css', 'vendor/addon-fit.js', 'vendor/outfit.woff2', 'vendor/geist-mono.woff2'];
 const ASSETS = Object.fromEntries(FILES.map((f) => {
   const body = readFileSync(new URL(`./public/${f}`, import.meta.url));
   return [f === 'index.html' ? '/' : `/${f}`, { body, type: TYPES[f.split('.').pop()], etag: `"${createHash('sha256').update(body).digest('hex').slice(0, 24)}"`, gz: f.endsWith('.woff2') ? null : gzipSync(body, { level: 9 }) }];
